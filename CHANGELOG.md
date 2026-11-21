@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - Unreleased
+
+### Added
+- **Embedding model presets.** `granite-97m-r2` (`philipp-zettl/granite-embedding-97m-multilingual-r2-ONNX`, fp32, CLS pooling, no prefixes, 2048-token input, batch size 1) and `e5-small` (the previous model, unchanged settings). Select with `LORE_EMBED_MODEL` or `embedding_model` in `~/.lore/config.json`.
+- **`getlore reembed [--model <preset>]`.** Re-embeds every stored chunk from `chunks.content` (no JSONL reads, no deletes). Backs up the DB to `<db>.bak-reembed-<timestamp>` first, builds vectors in a staging vec table, swaps it in atomically, prints progress/ETA, and resumes after an interruption. Holds the index lock while it runs.
+- `meta` table recording the DB's embedding model.
+
+### Changed
+- **New installs default to `granite-97m-r2`.** It reads whole chunks (e5-small read 512 tokens and silently truncated ~69% of chunks). Measured on a real history: R@1 0.59 vs 0.50, R@5 0.82 vs 0.68.
+- Search and incremental indexing always use the DB's recorded model. DBs without one (built by 0.3.x) are treated as `e5-small` and keep working without changes; a stderr hint suggests `getlore reembed` when the configured model differs.
+- `getEmbedder()` takes a preset; callers add the preset's query/passage prefix.
+
+### Fixed
+- **Keyword half of hybrid search was effectively off.** The raw query went straight into `chunks_fts MATCH`, which ANDs every word (natural-language queries matched nothing) and threw on characters like `:` `"` `-` `*` `(`. The query is now split into words, 1-character tokens dropped, each word quoted as a prefix term, and the terms ORed, so BM25 contributes results.
+
 ## [0.3.3] - 2026-05-13
 
 ### Fixed
