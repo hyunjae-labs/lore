@@ -4,6 +4,7 @@ import { CONFIG } from "../config.js";
 import { getIndexProgress } from "./index-tool.js";
 import { getIndexedSessionCount } from "../db/queries.js";
 import { toolResult } from "./helpers.js";
+import { getDbEmbeddingPreset } from "../db/meta.js";
 
 export async function handleStatus(
   db: Database.Database
@@ -61,6 +62,9 @@ export async function handleStatus(
       indexed_sessions: indexedSessions,
       total_chunks: totalChunks,
       size_mb: dbSizeMb,
+      embedding_model: (() => {
+        try { return getDbEmbeddingPreset(db, { warnOnMismatch: false }).name; } catch (err) { return String(err); }
+      })(),
     },
   };
 
