@@ -37,7 +37,13 @@ if (args.includes("update")) {
   process.exit(0);
 }
 
+// After onnxruntime is loaded, process.exit() aborts in its thread pool
+// teardown ("mutex lock failed", exit 134). The CLI commands below set
+// process.exitCode and let the process end on its own instead.
+let cliCommand = false;
+
 if (args[0] === "index") {
+  cliCommand = true;
   // --background: spawn detached child and exit immediately (for hooks)
   if (args.includes("--background")) {
     const scriptPath = fileURLToPath(import.meta.url);
@@ -72,10 +78,11 @@ if (args[0] === "index") {
   }
 
   closeDb();
-  process.exit(0);
+  process.exitCode = 0;
 }
 
 if (args[0] === "reembed") {
+  cliCommand = true;
   const { EMBEDDING_PRESETS, isEmbeddingPreset, resolveRequestedEmbeddingModel } = await import("./config.js");
   const modelIdx = args.indexOf("--model");
   if (modelIdx !== -1 && !args[modelIdx + 1]) {
@@ -97,7 +104,7 @@ if (args[0] === "reembed") {
   mkdirSync(loreDir, { recursive: true, mode: 0o700 });
   if (!acquireLock(loreDir)) {
     console.error("lore: another indexing process is running; try again when it finishes.");
-    process.exit(1);
+    process.exit(1); // model not loaded yet, safe to exit directly
   }
 
   let exitCode = 0;
@@ -113,10 +120,12 @@ if (args[0] === "reembed") {
     closeDb();
     releaseLock(loreDir);
   }
-  process.exit(exitCode);
+  process.exitCode = exitCode;
 }
 
-startServer(pkg.version).catch((err) => {
-  console.error("Failed to start lore:", err);
-  process.exit(1);
-});
+if (!cliCommand) {
+  startServer(pkg.version).catch((err) => {
+    console.error("Failed to start lore:", err);
+    process.exit(1);
+  });
+}

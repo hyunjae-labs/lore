@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Keyword half of hybrid search was effectively off.** The raw query went straight into `chunks_fts MATCH`, which ANDs every word (natural-language queries matched nothing) and threw on characters like `:` `"` `-` `*` `(`. The query is now split into words, 1-character tokens dropped, each word quoted as a prefix term, and the terms ORed, so BM25 contributes results.
 - A process exiting no longer deletes an index lock held by another process (e.g. a running `reembed`).
+- A lock held by another user's live process (EPERM) is no longer treated as stale.
+- `getlore index` and `getlore reembed` exit with code 0 on success. Calling `process.exit()` after onnxruntime loaded aborted with `mutex lock failed` (exit 134).
 
 ## [0.3.3] - 2026-05-13
 
