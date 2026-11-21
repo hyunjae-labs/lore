@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import { SCHEMA_SQL, VEC_TABLE_SQL } from "../src/db/schema.js";
-import { handleIndex, waitForIndexComplete } from "../src/tools/index-tool.js";
+import { handleIndex, waitForIndexComplete, acquireLock, releaseLock } from "../src/tools/index-tool.js";
 
 // ── helpers ────────────────────────────────────────────────────────────────
 
@@ -665,4 +665,22 @@ describe("handleIndex", () => {
     delete process.env.CLAUDE_PROJECTS_DIR;
     db.close();
   }, 60000);
+});
+
+describe("index lock", () => {
+  it("releaseLock leaves a lock held by another process alone", () => {
+    const lockPath = join(loreDir, "index.lock");
+    writeFileSync(lockPath, String(process.pid + 100000));
+    releaseLock(loreDir);
+    expect(existsSync(lockPath)).toBe(true);
+    unlinkSync(lockPath);
+  });
+
+  it("acquireLock / releaseLock round-trip for our own lock", () => {
+    const lockPath = join(loreDir, "index.lock");
+    expect(acquireLock(loreDir)).toBe(true);
+    expect(acquireLock(loreDir)).toBe(false);
+    releaseLock(loreDir);
+    expect(existsSync(lockPath)).toBe(false);
+  });
 });

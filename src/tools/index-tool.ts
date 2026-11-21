@@ -101,7 +101,12 @@ export function acquireLock(loreDir: string): boolean {
 
 export function releaseLock(loreDir: string): void {
   const lockPath = join(loreDir, "index.lock");
-  try { unlinkSync(lockPath); } catch { /* ignore */ }
+  try {
+    // Only remove our own lock: another process (e.g. a long `getlore reembed`)
+    // may hold it while this one exits.
+    if (readFileSync(lockPath, "utf-8").trim() !== String(process.pid)) return;
+    unlinkSync(lockPath);
+  } catch { /* ignore */ }
 }
 
 function isProcessAlive(pid: number): boolean {
