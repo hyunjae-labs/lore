@@ -2,6 +2,104 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 
+// ── Embedding model presets ───────────────────────────────────────────────
+
+export interface EmbeddingPreset {
+  /** Preset name (stored in the DB meta table and accepted by LORE_EMBED_MODEL). */
+  name: string;
+  /** Hugging Face model id loaded by transformers.js. */
+  modelId: string;
+  /** ONNX weight variant. */
+  dtype: "fp32" | "q8";
+  /** Pooling strategy (must match the model's sentence-transformers config). */
+  pooling: "mean" | "cls";
+  /** Prefix prepended to search queries before embedding. */
+  queryPrefix: string;
+  /** Prefix prepended to stored chunks before embedding. */
+  passagePrefix: string;
+  /** Embedding dimension (declared in the vec0 table). */
+  dimensions: number;
+  /** Max tokens the model reads; longer inputs are truncated by the tokenizer. */
+  maxTokens: number;
+  /** Target chunk size in estimated tokens (see estimateTokens). */
+  chunkTokens: number;
+  /** Texts per forward pass during indexing. */
+  batchSize: number;
+}
+
+export const EMBEDDING_PRESETS: Record<string, EmbeddingPreset> = {
+  // Legacy model used by lore <= 0.3.x. Settings are kept exactly as before.
+  // Note: chunks (~1000 estimated tokens) are longer than the 512 tokens it reads.
+  "e5-small": {
+    name: "e5-small",
+    modelId: "Xenova/multilingual-e5-small",
+    dtype: "q8",
+    pooling: "mean",
+    queryPrefix: "query: ",
+    passagePrefix: "passage: ",
+    dimensions: 384,
+    maxTokens: 512,
+    chunkTokens: 1000,
+    batchSize: 32,
+  },
+  // IBM Granite Embedding 97M multilingual R2 (ONNX export). The q8 export is
+  // broken, so fp32 is used. Uses CLS pooling and no prefixes. Reads 2048 tokens,
+  // which at batch size > 1 needs a lot of memory, so it embeds one text at a time.
+  "granite-97m-r2": {
+    name: "granite-97m-r2",
+    modelId: "philipp-zettl/granite-embedding-97m-multilingual-r2-ONNX",
+    dtype: "fp32",
+    pooling: "cls",
+    queryPrefix: "",
+    passagePrefix: "",
+    dimensions: 384,
+    maxTokens: 2048,
+    chunkTokens: 1000,
+    batchSize: 1,
+  },
+};
+
+/** Model used for new databases when nothing else is configured. */
+export const DEFAULT_EMBEDDING_MODEL = "granite-97m-r2";
+/** Model that built every database that has no embedding_model meta key. */
+export const LEGACY_EMBEDDING_MODEL = "e5-small";
+
+export function isEmbeddingPreset(name: string): boolean {
+  return Object.prototype.hasOwnProperty.call(EMBEDDING_PRESETS, name);
+}
+
+export function getEmbeddingPreset(name: string): EmbeddingPreset {
+  if (!isEmbeddingPreset(name)) {
+    throw new Error(
+      `Unknown embedding model "${name}". Available: ${Object.keys(EMBEDDING_PRESETS).join(", ")}`
+    );
+  }
+  return EMBEDDING_PRESETS[name];
+}
+
+/**
+ * The model the user asks for: LORE_EMBED_MODEL env, then `embedding_model`
+ * in ~/.lore/config.json, then DEFAULT_EMBEDDING_MODEL. Unknown names are
+ * reported on stderr and ignored.
+ */
+export function resolveRequestedEmbeddingModel(): string {
+  const fromEnv = process.env.LORE_EMBED_MODEL?.trim();
+  if (fromEnv) {
+    if (isEmbeddingPreset(fromEnv)) return fromEnv;
+    console.error(
+      `[lore] Ignoring unknown LORE_EMBED_MODEL="${fromEnv}". Available: ${Object.keys(EMBEDDING_PRESETS).join(", ")}`
+    );
+  }
+  const fromConfig = loadUserConfig().embedding_model?.trim();
+  if (fromConfig) {
+    if (isEmbeddingPreset(fromConfig)) return fromConfig;
+    console.error(
+      `[lore] Ignoring unknown embedding_model="${fromConfig}" in config.json. Available: ${Object.keys(EMBEDDING_PRESETS).join(", ")}`
+    );
+  }
+  return DEFAULT_EMBEDDING_MODEL;
+}
+
 export const CONFIG = {
   get loreDir() { return process.env.LORE_DIR || join(homedir(), ".lore"); },
   get dbPath() { return process.env.LORE_DB || join(homedir(), ".lore", "lore.db"); },
@@ -9,13 +107,11 @@ export const CONFIG = {
   get codexSessionsDir() {
     return process.env.CODEX_SESSIONS_DIR || join(homedir(), ".codex", "sessions");
   },
-  embeddingModel: "Xenova/multilingual-e5-small",
-  embeddingDimensions: 384,
+  /** Upper bound for chunk size; presets may use a smaller chunkTokens. */
   maxChunkTokens: 1000,
   shortTurnThreshold: 50,
   searchDefaultLimit: 10,
   searchMaxLimit: 50,
-  indexBatchSize: 32,
   autoIndexThreshold: 20,
 } as const;
 
@@ -23,6 +119,8 @@ export const CONFIG = {
 
 export interface UserConfig {
   excluded_projects: string[];
+  /** Embedding preset for new databases and for `getlore reembed`. */
+  embedding_model?: string;
 }
 
 const DEFAULT_USER_CONFIG: UserConfig = {
@@ -38,11 +136,15 @@ export function loadUserConfig(): UserConfig {
     const raw = readFileSync(getConfigPath(), "utf-8");
     const parsed = JSON.parse(raw);
     // Parse excluded_projects from config, falling back to empty array
-    return {
+    const config: UserConfig = {
       excluded_projects: Array.isArray(parsed.excluded_projects) ? parsed.excluded_projects : [],
     };
+    if (typeof parsed.embedding_model === "string") {
+      config.embedding_model = parsed.embedding_model;
+    }
+    return config;
   } catch {
-    return { ...DEFAULT_USER_CONFIG };
+    return { ...DEFAULT_USER_CONFIG, excluded_projects: [] };
   }
 }
 

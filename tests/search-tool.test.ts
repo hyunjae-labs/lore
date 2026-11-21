@@ -19,6 +19,8 @@ import {
   updateSessionMetadata,
 } from "../src/db/queries.js";
 import { handleSearch } from "../src/tools/search.js";
+import { getEmbedder } from "../src/embedder/index.js";
+import { setMeta, META_EMBEDDING_MODEL } from "../src/db/meta.js";
 
 // ── helpers ────────────────────────────────────────────────────────────────
 
@@ -261,4 +263,42 @@ describe("handleSearch", () => {
     expect(parsed.result_count).toBeLessThanOrEqual(50);
   });
 
+  // ── 7. Query is embedded with the DB's model ──────────────────────────
+
+  it("embeds the query with the DB's model and prefix (legacy DB → e5 'query: ')", async () => {
+    seedIndexedSession(db, {
+      projectDirName: "-Users-test-legacy",
+      projectName: "legacy",
+      projectPath: "/Users/test/legacy",
+      sessionUuid: "aaaaaaaa-bbbb-cccc-dddd-555555555555",
+      chunkContent: "legacy content",
+      embedding: new Float32Array(384).fill(0.9),
+    });
+    process.env.LORE_EMBED_MODEL = "granite-97m-r2";
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.mocked(getEmbedder).mockClear();
+      await handleSearch(db, { query: "legacy" });
+      const embedder = await vi.mocked(getEmbedder).mock.results[0].value;
+      expect(vi.mocked(getEmbedder).mock.calls[0][0]?.name).toBe("e5-small");
+      expect(vi.mocked(embedder.embed)).toHaveBeenLastCalledWith("query: legacy");
+    } finally {
+      process.env.LORE_EMBED_MODEL = "e5-small";
+      errSpy.mockRestore();
+    }
+  });
+
+  it("uses granite with no prefix when the DB was built with it", async () => {
+    setMeta(db, META_EMBEDDING_MODEL, "granite-97m-r2");
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.mocked(getEmbedder).mockClear();
+      await handleSearch(db, { query: "카톡 설정" });
+      const embedder = await vi.mocked(getEmbedder).mock.results[0].value;
+      expect(vi.mocked(getEmbedder).mock.calls[0][0]?.name).toBe("granite-97m-r2");
+      expect(vi.mocked(embedder.embed)).toHaveBeenLastCalledWith("카톡 설정");
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

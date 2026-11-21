@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { CONFIG } from "../config.js";
 import { getEmbedder } from "../embedder/index.js";
+import { getDbEmbeddingPreset } from "../db/meta.js";
 import { getIndexedSessionCount, vectorSearch } from "../db/queries.js";
 import type { SearchResult } from "../db/queries.js";
 import { toolResult, toolError } from "./helpers.js";
@@ -81,9 +82,10 @@ export async function handleSearch(
   // 3. Check if we have any indexed data
   const indexedCount = getIndexedSessionCount(db);
 
-  // 4. Embed the query with the required prefix
-  const embedder = await getEmbedder();
-  const embedding = await embedder.embed("query: " + params.query);
+  // 4. Embed the query with the model this DB was built with (and its prefix)
+  const preset = getDbEmbeddingPreset(db);
+  const embedder = await getEmbedder(preset);
+  const embedding = await embedder.embed(preset.queryPrefix + params.query);
 
   // 5. Hybrid search (vector + FTS5/BM25 with RRF)
   const results = vectorSearch(db, {

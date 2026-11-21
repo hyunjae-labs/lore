@@ -2,7 +2,8 @@ import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { SCHEMA_SQL, VEC_TABLE_SQL, FTS_TABLE_SQL } from "./schema.js";
+import { SCHEMA_SQL, FTS_TABLE_SQL, vecTableSql } from "./schema.js";
+import { getEmbeddingPreset, resolveRequestedEmbeddingModel } from "../config.js";
 
 let db: Database.Database | null = null;
 
@@ -23,7 +24,8 @@ export function getDb(dbPath: string): Database.Database {
   db.pragma("busy_timeout = 5000");
 
   db.exec(SCHEMA_SQL);
-  db.exec(VEC_TABLE_SQL);
+  // Only creates vec_chunks for a new DB; an existing table keeps its dimension.
+  db.exec(vecTableSql("vec_chunks", getEmbeddingPreset(resolveRequestedEmbeddingModel()).dimensions));
   db.exec(FTS_TABLE_SQL);
 
   return db;
