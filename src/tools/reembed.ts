@@ -128,11 +128,14 @@ export async function reembed(db: Database.Database, opts: ReembedOptions): Prom
   let lastLog = 0;
   const loopStart = Date.now();
 
+  let lastLoggedCount = -1;
   const report = (force = false) => {
     const now = Date.now();
+    const doneCount = done.size;
+    if (doneCount === lastLoggedCount) return;
     if (!force && now - lastLog < progressIntervalMs) return;
     lastLog = now;
-    const doneCount = done.size;
+    lastLoggedCount = doneCount;
     const elapsed = now - loopStart;
     const rate = embeddedThisRun > 0 ? elapsed / embeddedThisRun : 0;
     const remaining = Math.max(total - doneCount, 0);
