@@ -12,7 +12,7 @@ Find anything you've ever discussed -- across all projects, all sessions, any br
 ## Features
 
 - **Hybrid search (vector + keyword)**
-  Combines multilingual-e5-small embeddings with FTS5/BM25 via Reciprocal Rank Fusion. Finds results by meaning *and* exact terms.
+  Combines multilingual embeddings (Granite Embedding 97M R2 by default) with FTS5/BM25 via Reciprocal Rank Fusion. Finds results by meaning *and* exact terms.
 
 - **Multi-agent: Claude Code + Codex CLI**
   Indexes both `~/.claude/projects/` (Claude Code) and `~/.codex/sessions/` (OpenAI Codex CLI) in the same DB. Codex sessions are grouped by `cwd` from `session_meta`, surfaced as `codex-<path>` virtual projects so you can search them together or filter to one agent.
@@ -67,6 +67,7 @@ codex mcp add lore -- getlore            # Codex CLI
 # Manage your install:
 getlore --version   # Check installed version
 getlore update      # Update to latest
+getlore reembed     # Re-embed the index with another model (see Embedding Model)
 ```
 
 </details>
@@ -117,7 +118,7 @@ Existing tools either require cloud APIs, spawn zombie processes, or treat conve
                               |
           Turn-pair Chunker (groups by logical conversation turns)
                               |
-          Transformers.js (multilingual-e5-small, INT8 quantized, 384d)
+          Transformers.js (granite-embedding-97m-multilingual-r2, 384d)
                               |
           sqlite-vec + FTS5 (hybrid vector + keyword storage)
                               |
@@ -128,7 +129,35 @@ Codex sessions are grouped by `cwd` extracted from each file's `session_meta` li
 
 **Storage:** Single SQLite file at `~/.lore/lore.db` with WAL mode for concurrent reads.
 
-**Config:** Project exclusions stored in `~/.lore/config.json`.
+**Config:** Project exclusions and the embedding model are stored in `~/.lore/config.json`.
+
+## Embedding Model
+
+| Preset | Model | Reads | Notes |
+|--------|-------|-------|-------|
+| `granite-97m-r2` (default) | [`philipp-zettl/granite-embedding-97m-multilingual-r2-ONNX`](https://huggingface.co/philipp-zettl/granite-embedding-97m-multilingual-r2-ONNX) | 2048 tokens | fp32, CLS pooling, no prefixes, 384d, embeds one chunk at a time (~0.1 s/chunk on CPU, ~2 GB RAM while indexing) |
+| `e5-small` | [`Xenova/multilingual-e5-small`](https://huggingface.co/Xenova/multilingual-e5-small) | 512 tokens | q8, mean pooling, `query: ` / `passage: ` prefixes, 384d. Used by lore 0.3.x and earlier |
+
+Chunks are up to ~1000 estimated tokens. e5-small only reads the first 512 tokens, so most long chunks were cut off; granite reads the whole chunk. On a real 18.6k-chunk history, granite found the right chunk first 59% of the time vs. 50% for e5-small (top-5: 82% vs. 68%).
+
+**Choosing a model:** set `LORE_EMBED_MODEL=<preset>` or `"embedding_model": "<preset>"` in `~/.lore/config.json` (the env var wins).
+
+**The DB remembers its model.** Each DB records the model that built it (`meta` table). Search and indexing always use that model, so an existing index keeps working after an upgrade: a DB created by lore 0.3.x or earlier is treated as `e5-small`. A new, empty DB uses the configured model. If the configured model differs from the DB's, lore keeps using the DB's model and prints a hint on stderr.
+
+**Switching models requires a re-embed:**
+
+```bash
+getlore reembed                          # re-embed with the configured model
+getlore reembed --model granite-97m-r2   # or name it explicitly
+```
+
+`reembed` re-embeds every stored chunk from the text already in the DB. It does not read JSONL files and does not delete sessions, so history whose transcripts were deleted from disk is kept. It:
+
+1. Backs up the DB to `<db>.bak-reembed-<timestamp>` (SQLite online backup, WAL included).
+2. Builds the new vectors in a staging table, printing progress and ETA. Search keeps working with the old model meanwhile; indexing is locked out.
+3. Swaps the new vectors in and records the new model in one transaction.
+
+If it is interrupted, the old index stays in place; run the same command again and it resumes where it stopped. With granite on CPU, expect roughly 0.1 s per chunk (about 35 minutes for 18k chunks).
 
 <details>
 <summary><strong>Configuration</strong></summary>
@@ -141,6 +170,8 @@ Codex sessions are grouped by `cwd` extracted from each file's `session_meta` li
 | `LORE_DB` | `~/.lore/lore.db` | Database path |
 | `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Claude Code transcripts location |
 | `CODEX_SESSIONS_DIR` | `~/.codex/sessions` | OpenAI Codex CLI rollouts location |
+| `LORE_EMBED_MODEL` | `granite-97m-r2` | Embedding preset for new DBs and `getlore reembed` (`granite-97m-r2` or `e5-small`) |
+| `LORE_DEVICE` | `auto` | ONNX Runtime device (`auto`, `cpu`, `cuda`, ...) |
 
 </details>
 
@@ -155,7 +186,7 @@ Measured on Apple Silicon (M-series):
 | Index speed | ~10 sessions/sec |
 | First search (cold model load) | ~5s |
 | DB size | ~0.1MB per 10 sessions |
-| Model size (downloaded once) | ~112MB |
+| Model size (downloaded once) | ~600MB (granite fp32), ~112MB (e5-small) |
 
 </details>
 
@@ -172,7 +203,11 @@ If indexing was interrupted, the lock file auto-cleans on next run (PID-based de
 
 ### DB corruption
 
-Delete `~/.lore/lore.db` and re-index. Your source data (`~/.claude/projects/`) is never modified.
+Restore a `~/.lore/lore.db.bak-reembed-*` backup if you have one, or delete `~/.lore/lore.db` and re-index. Your source data (`~/.claude/projects/`) is never modified, but sessions whose JSONL files no longer exist on disk only live in the DB and are lost if you delete it.
+
+### "Embedding model ... is configured, but this DB was built with ..."
+
+The DB keeps using its own model. Run `getlore reembed` to switch, or set `LORE_EMBED_MODEL` back to the DB's model to silence the hint.
 
 </details>
 
@@ -183,13 +218,13 @@ git clone https://github.com/hyunjae-labs/lore.git
 cd lore
 npm install
 npm run build
-npm test          # 135 tests
+npm test
 ```
 
 ## Tech Stack
 
 - [Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk) -- stdio transport
-- [@huggingface/transformers](https://huggingface.co/docs/transformers.js) -- multilingual-e5-small (INT8)
+- [@huggingface/transformers](https://huggingface.co/docs/transformers.js) -- granite-embedding-97m-multilingual-r2 (fp32) or multilingual-e5-small (INT8)
 - [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) + [sqlite-vec](https://github.com/asg017/sqlite-vec) -- embedded vector DB
 - [Reciprocal Rank Fusion](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) -- hybrid search ranking
 
