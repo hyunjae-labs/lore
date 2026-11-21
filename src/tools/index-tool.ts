@@ -14,6 +14,7 @@ import type { SessionRow } from "../db/queries.js";
 import { parseLine, parseCodexLine } from "../indexer/parser.js";
 import { groupIntoLogicalTurns, chunkTurns } from "../indexer/chunker.js";
 import { getEmbedder } from "../embedder/index.js";
+import { getDbEmbeddingPreset } from "../db/meta.js";
 import { scanProjects, scanSessions, needsReindex, scanCodexProjectsAndSessions } from "../indexer/scanner.js";
 import type { SessionInfo } from "../indexer/scanner.js";
 
@@ -76,7 +77,7 @@ export async function waitForIndexComplete(timeoutMs = 60000): Promise<void> {
 
 // ── Advisory lock (PID-based) ────────────────────────────────────────────────
 
-function acquireLock(loreDir: string): boolean {
+export function acquireLock(loreDir: string): boolean {
   const lockPath = join(loreDir, "index.lock");
   try {
     // Check if existing lock is stale
@@ -98,7 +99,7 @@ function acquireLock(loreDir: string): boolean {
   }
 }
 
-function releaseLock(loreDir: string): void {
+export function releaseLock(loreDir: string): void {
   const lockPath = join(loreDir, "index.lock");
   try { unlinkSync(lockPath); } catch { /* ignore */ }
 }
@@ -331,7 +332,11 @@ async function runIndexInBackground(
   loreDir: string,
 ): Promise<void> {
   try {
-    const embedder = await getEmbedder();
+    // Always embed with the model this DB was built with; switching models
+    // goes through `getlore reembed`.
+    const preset = getDbEmbeddingPreset(db);
+    const embedder = await getEmbedder(preset);
+    const chunkTokens = Math.min(CONFIG.maxChunkTokens, preset.chunkTokens);
 
     // Prune sessions whose JSONL files no longer exist on disk
     const projectInfos = projectSessions.map(({ project }) => project);
@@ -450,7 +455,7 @@ async function runIndexInBackground(
         }
 
         const turns = groupIntoLogicalTurns(records);
-        const chunks = chunkTurns(turns, CONFIG.maxChunkTokens, CONFIG.shortTurnThreshold);
+        const chunks = chunkTurns(turns, chunkTokens, CONFIG.shortTurnThreshold);
 
         if (chunks.length === 0) {
           progress.sessionsSkipped++;
@@ -458,7 +463,7 @@ async function runIndexInBackground(
           continue;
         }
 
-        const textsToEmbed = chunks.map((chunk) => `passage: ${chunk.content}`);
+        const textsToEmbed = chunks.map((chunk) => preset.passagePrefix + chunk.content);
         progress.currentSessionChunks = 0;
         progress.currentSessionTotal = chunks.length;
         const embeddings = await embedder.embedBatch(textsToEmbed, (done) => {

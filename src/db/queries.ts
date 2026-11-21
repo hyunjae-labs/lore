@@ -165,6 +165,35 @@ export function insertChunkWithVector(
   return transaction() as number;
 }
 
+const FTS_MAX_TOKENS = 32;
+
+/**
+ * Turn a free-text query into a safe FTS5 MATCH expression.
+ *
+ * Passing the raw query makes FTS5 AND every word together (natural sentences
+ * almost never match) and throws on syntax characters like `:` `"` `-` `*` `(`.
+ * Instead: split on anything that is not a letter/number, drop 1-character
+ * tokens, dedupe, quote each token as an FTS5 string with a prefix match
+ * (`"token"*`), and OR them together; BM25 ranks chunks that match more words
+ * higher. Returns null when nothing usable is left.
+ */
+export function buildFtsQuery(query: string | null | undefined): string | null {
+  if (typeof query !== "string") return null;
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const raw of query.split(/[^\p{L}\p{N}\p{M}_]+/u)) {
+    const token = raw.trim();
+    if ([...token].length < 2) continue;
+    const key = token.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tokens.push(token);
+    if (tokens.length >= FTS_MAX_TOKENS) break;
+  }
+  if (tokens.length === 0) return null;
+  return tokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(" OR ");
+}
+
 export function vectorSearch(
   db: Database.Database,
   params: {
@@ -197,17 +226,20 @@ export function vectorSearch(
 
   // Step 1b: FTS5/BM25 keyword search
   let ftsRows: { rowid: number; rank: number }[] = [];
-  try {
-    const ftsStmt = db.prepare(`
-      SELECT rowid, rank
-      FROM chunks_fts
-      WHERE chunks_fts MATCH ?
-      ORDER BY rank
-      LIMIT ?
-    `);
-    ftsRows = ftsStmt.all(params.query, overFetchLimit) as { rowid: number; rank: number }[];
-  } catch {
-    // FTS query syntax error (special characters) — fall back to vec-only
+  const ftsQuery = buildFtsQuery(params.query);
+  if (ftsQuery) {
+    try {
+      const ftsStmt = db.prepare(`
+        SELECT rowid, rank
+        FROM chunks_fts
+        WHERE chunks_fts MATCH ?
+        ORDER BY rank
+        LIMIT ?
+      `);
+      ftsRows = ftsStmt.all(ftsQuery, overFetchLimit) as { rowid: number; rank: number }[];
+    } catch {
+      // FTS table missing or query error — fall back to vec-only
+    }
   }
 
   // Step 1c: Reciprocal Rank Fusion — combine both result sets

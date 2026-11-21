@@ -37,16 +37,29 @@ CREATE TABLE IF NOT EXISTS chunks (
   token_count INTEGER
 );
 
+-- Small key/value store for DB-level settings (e.g. embedding_model)
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_chunks_session ON chunks(session_id, chunk_index);
 CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_session_id ON sessions(session_id);
 `;
 
-export const VEC_TABLE_SQL = `
-CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
-  embedding FLOAT[384]
+/** vec0 table DDL. The embedding dimension is fixed at creation time. */
+export function vecTableSql(table: string, dimensions: number): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) throw new Error(`Invalid table name: ${table}`);
+  if (!Number.isInteger(dimensions) || dimensions <= 0) throw new Error(`Invalid dimensions: ${dimensions}`);
+  return `
+CREATE VIRTUAL TABLE IF NOT EXISTS ${table} USING vec0(
+  embedding FLOAT[${dimensions}]
 );
 `;
+}
+
+export const VEC_TABLE_SQL = vecTableSql("vec_chunks", 384);
 
 export const FTS_TABLE_SQL = `
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(

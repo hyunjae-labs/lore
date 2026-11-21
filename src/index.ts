@@ -75,6 +75,47 @@ if (args[0] === "index") {
   process.exit(0);
 }
 
+if (args[0] === "reembed") {
+  const { EMBEDDING_PRESETS, isEmbeddingPreset, resolveRequestedEmbeddingModel } = await import("./config.js");
+  const modelIdx = args.indexOf("--model");
+  if (modelIdx !== -1 && !args[modelIdx + 1]) {
+    console.error(`Usage: getlore reembed [--model <${Object.keys(EMBEDDING_PRESETS).join("|")}>]`);
+    process.exit(1);
+  }
+  const model = modelIdx !== -1 ? args[modelIdx + 1] : resolveRequestedEmbeddingModel();
+  if (!isEmbeddingPreset(model)) {
+    console.error(`Unknown model "${model}". Available: ${Object.keys(EMBEDDING_PRESETS).join(", ")}`);
+    process.exit(1);
+  }
+
+  const { getDb, closeDb } = await import("./db/index.js");
+  const { acquireLock, releaseLock } = await import("./tools/index-tool.js");
+  const { reembed } = await import("./tools/reembed.js");
+
+  const loreDir = CONFIG.loreDir;
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(loreDir, { recursive: true, mode: 0o700 });
+  if (!acquireLock(loreDir)) {
+    console.error("lore: another indexing process is running; try again when it finishes.");
+    process.exit(1);
+  }
+
+  let exitCode = 0;
+  try {
+    const db = getDb(CONFIG.dbPath);
+    const result = await reembed(db, { model, dbPath: CONFIG.dbPath });
+    if (result.backupPath) console.log(`reembed: backup kept at ${result.backupPath}`);
+  } catch (err) {
+    console.error("lore: reembed failed:", err instanceof Error ? err.message : err);
+    console.error("lore: the previous index is still in place; re-run the same command to resume.");
+    exitCode = 1;
+  } finally {
+    closeDb();
+    releaseLock(loreDir);
+  }
+  process.exit(exitCode);
+}
+
 startServer(pkg.version).catch((err) => {
   console.error("Failed to start lore:", err);
   process.exit(1);
