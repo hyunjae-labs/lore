@@ -16,9 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **New installs default to `granite-97m-r2`.** It reads whole chunks (e5-small read 512 tokens and silently truncated ~69% of chunks). Measured on a real history: R@1 0.59 vs 0.50, R@5 0.82 vs 0.68.
 - Search and incremental indexing always use the DB's recorded model. DBs without one (built by 0.3.x) are treated as `e5-small` and keep working without changes; a stderr hint suggests `getlore reembed` when the configured model differs.
 - `getEmbedder()` takes a preset; callers add the preset's query/passage prefix.
+- `status` reports the DB's `embedding_model`.
 
 ### Fixed
 - **Keyword half of hybrid search was effectively off.** The raw query went straight into `chunks_fts MATCH`, which ANDs every word (natural-language queries matched nothing) and threw on characters like `:` `"` `-` `*` `(`. The query is now split into words, 1-character tokens dropped, each word quoted as a prefix term, and the terms ORed, so BM25 contributes results.
+- A process exiting no longer deletes an index lock held by another process (e.g. a running `reembed`).
 
 ## [0.3.3] - 2026-05-13
 
