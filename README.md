@@ -4,7 +4,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![lore MCP server](https://glama.ai/mcp/servers/hyunjae-labs/lore/badges/score.svg)](https://glama.ai/mcp/servers/hyunjae-labs/lore)
 
-Semantic search across your Claude Code **and** OpenAI Codex CLI conversations.
+Semantic search across your Claude Code, OpenAI Codex CLI **and** Google Antigravity CLI (`agy`) conversations.
 Find anything you've ever discussed -- across all projects, all sessions, any branch, any agent.
 
 [![lore MCP server](https://glama.ai/mcp/servers/hyunjae-labs/lore/badges/card.svg)](https://glama.ai/mcp/servers/hyunjae-labs/lore)
@@ -14,8 +14,8 @@ Find anything you've ever discussed -- across all projects, all sessions, any br
 - **Hybrid search (vector + keyword)**
   Combines multilingual embeddings (Granite Embedding 97M R2 by default) with FTS5/BM25 via Reciprocal Rank Fusion. Finds results by meaning *and* exact terms.
 
-- **Multi-agent: Claude Code + Codex CLI**
-  Indexes both `~/.claude/projects/` (Claude Code) and `~/.codex/sessions/` (OpenAI Codex CLI) in the same DB. Codex sessions are grouped by `cwd` from `session_meta`, surfaced as `codex-<path>` virtual projects so you can search them together or filter to one agent.
+- **Multi-agent: Claude Code + Codex CLI + Antigravity CLI**
+  Indexes `~/.claude/projects/` (Claude Code), `~/.codex/sessions/` (OpenAI Codex CLI) and `~/.gemini/antigravity-cli/conversations/` (Google Antigravity CLI, `agy`) in the same DB. Codex sessions are grouped by `cwd` from `session_meta` and surfaced as `codex-<path>` virtual projects; agy conversations are grouped by their workspace folder and surfaced as `agy-<path>` virtual projects. Search them together or filter to one agent.
 
 - **Fully local, zero API keys**
   Everything runs on your machine. ONNX Runtime for embedding, sqlite-vec for storage. No data leaves your device.
@@ -54,6 +54,15 @@ claude mcp add -s project lore -- npx getlore
 codex mcp add lore -- npx getlore
 ```
 
+### Add to Google Antigravity CLI (agy)
+
+```bash
+# No install needed
+agy mcp add lore npx -y getlore
+```
+
+lore indexes agy conversations whichever agent you search from; registering it in agy lets agy search your history too.
+
 <details>
 <summary>Alternative: global install (faster startup, works offline)</summary>
 
@@ -63,6 +72,7 @@ npm install -g getlore
 # Then register with your tool:
 claude mcp add -s user lore -- getlore   # Claude Code
 codex mcp add lore -- getlore            # Codex CLI
+agy mcp add lore getlore                 # Antigravity CLI
 
 # Manage your install:
 getlore --version   # Check installed version
@@ -102,19 +112,19 @@ Claude: [calls lore search] Found 3 relevant conversations...
 
 ## Why This Exists
 
-Claude Code stores every conversation as a JSONL transcript in `~/.claude/projects/`, and OpenAI Codex CLI stores its rollouts in `~/.codex/sessions/YYYY/MM/DD/`. After a few weeks, you have hundreds of sessions across dozens of projects, often spread across both agents -- discussions about architecture decisions, debugging sessions, code reviews, and design explorations.
+Claude Code stores every conversation as a JSONL transcript in `~/.claude/projects/`, OpenAI Codex CLI stores its rollouts in `~/.codex/sessions/YYYY/MM/DD/`, and Google Antigravity CLI keeps one SQLite file per conversation in `~/.gemini/antigravity-cli/conversations/`. After a few weeks, you have hundreds of sessions across dozens of projects, often spread across several agents -- discussions about architecture decisions, debugging sessions, code reviews, and design explorations.
 
 But there's no way to search through them. You can't ask "what approach did we take for the auth middleware?" or "which project had that database migration discussion?"
 
-Existing tools either require cloud APIs, spawn zombie processes, or treat conversations as generic documents. lore is purpose-built for AI coding sessions: it understands turn boundaries, tool-use chains, and thinking blocks, and parses both Claude Code and Codex JSONL formats natively. It runs entirely locally with zero dependencies beyond Node.js.
+Existing tools either require cloud APIs, spawn zombie processes, or treat conversations as generic documents. lore is purpose-built for AI coding sessions: it understands turn boundaries, tool-use chains, and thinking blocks, and reads Claude Code and Codex JSONL and Antigravity CLI conversation databases natively. It runs entirely locally with zero dependencies beyond Node.js.
 
 ## How It Works
 
 ```
-~/.claude/projects/*/*.jsonl     ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
-        \                                       /
-         \                                     /
-          JSONL Parser (Claude Code + Codex formats, skips noise)
+~/.claude/projects/*/*.jsonl   ~/.codex/sessions/**/rollout-*.jsonl   ~/.gemini/antigravity-cli/conversations/*.db
+        \                                  |                                  /
+         \                                 |                                 /
+          Parsers (Claude Code + Codex JSONL, agy conversation DBs; skips noise)
                               |
           Turn-pair Chunker (groups by logical conversation turns)
                               |
@@ -126,6 +136,8 @@ Existing tools either require cloud APIs, spawn zombie processes, or treat conve
 ```
 
 Codex sessions are grouped by `cwd` extracted from each file's `session_meta` line and surfaced as `codex-<path>` virtual projects in the index.
+
+Antigravity CLI conversations are read from each `conversations/<id>.db` file (opened read-only; user messages, replies, thinking and one-line tool-call summaries are indexed; subagent conversations are skipped). They are grouped by the workspace folder recorded in `conversation_summaries.db` and surfaced as `agy-<path>` virtual projects. Incremental indexing resumes from the last indexed step.
 
 **Storage:** Single SQLite file at `~/.lore/lore.db` with WAL mode for concurrent reads.
 
@@ -170,6 +182,7 @@ If it is interrupted, the old index stays in place; run the same command again a
 | `LORE_DB` | `~/.lore/lore.db` | Database path |
 | `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Claude Code transcripts location |
 | `CODEX_SESSIONS_DIR` | `~/.codex/sessions` | OpenAI Codex CLI rollouts location |
+| `AGY_DIR` | `~/.gemini/antigravity-cli` | Google Antigravity CLI data directory (contains `conversations/`) |
 | `LORE_EMBED_MODEL` | `granite-97m-r2` | Embedding preset for new DBs and `getlore reembed` (`granite-97m-r2` or `e5-small`) |
 | `LORE_DEVICE` | `auto` | ONNX Runtime device (`auto`, `cpu`, `cuda`, ...) |
 

@@ -53,6 +53,13 @@ export function groupIntoLogicalTurns(records: ParsedRecord[]): LogicalTurn[] {
       currentTimestamp = rec.timestamp;
       inTurn = true;
     } else if (rec.type === "assistant") {
+      // Assistant text before any user message (e.g. an appended segment that
+      // continues a turn indexed earlier) starts a turn of its own instead of
+      // being dropped.
+      if (!inTurn) {
+        inTurn = true;
+        currentTimestamp = rec.timestamp;
+      }
       currentAssistantText += (currentAssistantText ? "\n\n" : "") + rec.text;
     }
     // tool_result user messages (isToolResult=true): skip, part of current turn

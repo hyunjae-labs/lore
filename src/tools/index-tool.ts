@@ -17,6 +17,7 @@ import { getEmbedder } from "../embedder/index.js";
 import { getDbEmbeddingPreset } from "../db/meta.js";
 import { scanProjects, scanSessions, needsReindex, scanCodexProjectsAndSessions } from "../indexer/scanner.js";
 import type { SessionInfo } from "../indexer/scanner.js";
+import { scanAgyProjectsAndSessions, readAgyConversation, agyStepCount } from "../indexer/agy.js";
 
 import { loadUserConfig, saveUserConfig } from "../config.js";
 import { pathToDirName } from "../utils/path.js";
@@ -142,8 +143,8 @@ function pruneOrphanSessions(
   const deleteSession = db.prepare("DELETE FROM sessions WHERE id = ?");
 
   for (const project of projectsToIndex) {
-    // Codex virtual projects have no real directory — skip orphan check
-    if (project.dirName.startsWith("codex-")) continue;
+    // Codex and agy virtual projects have no real directory — skip orphan check
+    if (project.dirName.startsWith("codex-") || project.dirName.startsWith("agy-")) continue;
 
     const projectRow = selectProject.get(project.dirName) as { id: number } | undefined;
     if (!projectRow) continue;
@@ -238,12 +239,22 @@ export async function handleIndex(
   const userConfig = loadUserConfig();
   const excludedSet = new Set(userConfig.excluded_projects);
 
+  // Codex and agy conversations are grouped into virtual projects
+  const codexProjectSessions = scanCodexProjectsAndSessions(CONFIG.codexSessionsDir);
+  const agyProjectSessions = scanAgyProjectsAndSessions(CONFIG.agyDir);
+
   let projectsToIndex: typeof allProjects;
+  // A Codex/agy virtual project explicitly requested with params.project
+  let explicitVirtual: { project: typeof allProjects[0]; sessions: SessionInfo[] } | undefined;
 
   if (params.project) {
     const dirName = pathToDirName(params.project);
-    const found = allProjects.find((p) => p.dirName === dirName || p.dirName === params.project);
-    if (!found) {
+    const matches = (p: { dirName: string }) => p.dirName === dirName || p.dirName === params.project;
+    const found = allProjects.find(matches);
+    explicitVirtual = found
+      ? undefined
+      : [...codexProjectSessions, ...agyProjectSessions].find((vp) => matches(vp.project));
+    if (!found && !explicitVirtual) {
       releaseLock(loreDir);
       return toolResult({
         status: "not_found",
@@ -251,21 +262,25 @@ export async function handleIndex(
       });
     }
     // User explicitly asked for this project — index it even if excluded
-    projectsToIndex = [found];
+    projectsToIndex = found ? [found] : [];
   } else {
     projectsToIndex = allProjects.filter((p) => !excludedSet.has(p.dirName));
   }
 
-  // Prune excluded_projects entries for projects whose directories no longer exist
+  // Prune excluded_projects entries for Claude Code projects whose directories
+  // no longer exist. Codex/agy exclusions are always kept: their virtual
+  // projects only appear while sessions are found (and a scan can come back
+  // empty when agy's summaries DB is briefly unreadable).
+  const isVirtual = (d: string) => d.startsWith("codex-") || d.startsWith("agy-");
   const allDirNames = new Set(allProjects.map((p) => p.dirName));
-  const staleExclusions = userConfig.excluded_projects.filter((d) => !allDirNames.has(d));
+  const staleExclusions = userConfig.excluded_projects.filter((d) => !allDirNames.has(d) && !isVirtual(d));
   if (staleExclusions.length > 0) {
     db.transaction(() => {
       for (const dirName of staleExclusions) {
         deleteProjectData(db, dirName);
       }
     })();
-    userConfig.excluded_projects = userConfig.excluded_projects.filter((d) => allDirNames.has(d));
+    userConfig.excluded_projects = userConfig.excluded_projects.filter((d) => allDirNames.has(d) || isVirtual(d));
     saveUserConfig(userConfig);
   }
 
@@ -277,12 +292,25 @@ export async function handleIndex(
     projectSessions.push({ project, sessions });
   }
 
+  if (explicitVirtual) {
+    totalSessions += explicitVirtual.sessions.length;
+    projectSessions.push(explicitVirtual);
+  }
+
   // Scan Codex sessions and add to pipeline (opt-out model applies)
-  const codexProjectSessions = scanCodexProjectsAndSessions(CONFIG.codexSessionsDir);
   const codexToIndex = params.project
     ? []
     : codexProjectSessions.filter((cp) => !excludedSet.has(cp.project.dirName));
   for (const { project, sessions } of codexToIndex) {
+    totalSessions += sessions.length;
+    projectSessions.push({ project, sessions });
+  }
+
+  // Add Google Antigravity CLI (agy) conversations (opt-out model applies)
+  const agyToIndex = params.project
+    ? []
+    : agyProjectSessions.filter((ap) => !excludedSet.has(ap.project.dirName));
+  for (const { project, sessions } of agyToIndex) {
     totalSessions += sessions.length;
     projectSessions.push({ project, sessions });
   }
@@ -323,12 +351,13 @@ function skipSession(
   sessionInfo: SessionInfo,
   reason: keyof SkipReasons,
   skipReasons: SkipReasons,
+  indexedOffset: number = sessionInfo.size,
 ): void {
   skipReasons[reason]++;
   updateSessionMetadata(db, {
     session_id: sessionDbId,
     indexed_at: new Date().toISOString(),
-    indexed_offset: sessionInfo.size,
+    indexed_offset: indexedOffset,
     jsonl_size: sessionInfo.size,
     jsonl_mtime: sessionInfo.mtime,
   });
@@ -406,12 +435,37 @@ async function runIndexInBackground(
           continue;
         }
 
+        const isCodex = sessionInfo.format === "codex";
+        const isAgy = sessionInfo.format === "agy";
+
+        // agy conversations are SQLite files: the offset is a step index, not a byte
+        // offset, and size/mtime also change when the file is only opened (WAL).
+        // Compare step counts: unchanged → just record the new size/mtime; fewer
+        // steps than indexed (e.g. `agy conversations compact`) → index again.
+        if (isAgy && reindexStrategy === "append" && existingSession) {
+          const steps = agyStepCount(sessionInfo.jsonlPath);
+          if (steps !== null && steps === existingOffset) {
+            updateSessionMetadata(db, {
+              session_id: existingSession.id,
+              indexed_offset: existingOffset,
+              indexed_at: existingSession.indexed_at ?? new Date().toISOString(),
+              jsonl_size: sessionInfo.size,
+              jsonl_mtime: sessionInfo.mtime,
+            });
+            progress.sessionsSkipped++;
+            continue;
+          }
+          if (steps !== null && steps < existingOffset) reindexStrategy = "rebuild";
+        }
+
         const sessionDbId = upsertSession(db, {
           project_id: projectId,
           session_id: sessionInfo.sessionId,
           jsonl_path: sessionInfo.jsonlPath,
           jsonl_size: sessionInfo.size,
           jsonl_mtime: sessionInfo.mtime,
+          // Keep the turn count of an appended session (upsert would reset it)
+          turn_count: reindexStrategy === "append" ? existingSession?.turn_count : undefined,
         });
 
         let readOffset = existingOffset;
@@ -420,30 +474,51 @@ async function runIndexInBackground(
           readOffset = 0;
         }
 
-        let lines: string[];
-        try {
-          lines = readJsonlFromOffset(sessionInfo.jsonlPath, readOffset);
-        } catch {
-          progress.sessionsSkipped++;
-          skipSession(db, sessionDbId, sessionInfo, "read_error", progress.skipReasons);
-          continue;
-        }
+        let records: NonNullable<ReturnType<typeof parseLine>>[];
+        let newOffset: number;
+        if (isAgy) {
+          try {
+            const read = readAgyConversation(sessionInfo.jsonlPath, readOffset);
+            records = read.records;
+            newOffset = read.nextOffset;
+          } catch {
+            progress.sessionsSkipped++;
+            progress.skipReasons.read_error++;
+            // Keep the old offset and forget the size so the next run retries it.
+            db.prepare("UPDATE sessions SET jsonl_size = -1 WHERE id = ?").run(sessionDbId);
+            continue;
+          }
+          if (records.length === 0) {
+            progress.sessionsSkipped++;
+            skipSession(db, sessionDbId, sessionInfo, "no_parseable_content", progress.skipReasons, newOffset);
+            continue;
+          }
+        } else {
+          let lines: string[];
+          try {
+            lines = readJsonlFromOffset(sessionInfo.jsonlPath, readOffset);
+          } catch {
+            progress.sessionsSkipped++;
+            skipSession(db, sessionDbId, sessionInfo, "read_error", progress.skipReasons);
+            continue;
+          }
 
-        if (lines.length === 0) {
-          progress.sessionsSkipped++;
-          skipSession(db, sessionDbId, sessionInfo, "empty_file", progress.skipReasons);
-          continue;
-        }
+          if (lines.length === 0) {
+            progress.sessionsSkipped++;
+            skipSession(db, sessionDbId, sessionInfo, "empty_file", progress.skipReasons);
+            continue;
+          }
 
-        const isCodex = sessionInfo.format === "codex";
-        const records = lines
-          .map((line) => isCodex ? parseCodexLine(line) : parseLine(line))
-          .filter((r) => r !== null);
+          records = lines
+            .map((line) => isCodex ? parseCodexLine(line) : parseLine(line))
+            .filter((r) => r !== null);
 
-        if (records.length === 0) {
-          progress.sessionsSkipped++;
-          skipSession(db, sessionDbId, sessionInfo, "no_parseable_content", progress.skipReasons);
-          continue;
+          if (records.length === 0) {
+            progress.sessionsSkipped++;
+            skipSession(db, sessionDbId, sessionInfo, "no_parseable_content", progress.skipReasons);
+            continue;
+          }
+          newOffset = statSync(sessionInfo.jsonlPath).size;
         }
 
         // Extract metadata
@@ -470,7 +545,7 @@ async function runIndexInBackground(
 
         if (chunks.length === 0) {
           progress.sessionsSkipped++;
-          skipSession(db, sessionDbId, sessionInfo, "no_chunks_after_processing", progress.skipReasons);
+          skipSession(db, sessionDbId, sessionInfo, "no_chunks_after_processing", progress.skipReasons, isAgy ? newOffset : sessionInfo.size);
           continue;
         }
 
@@ -507,17 +582,22 @@ async function runIndexInBackground(
         });
         insertAllChunks();
 
-        const newOffset = statSync(sessionInfo.jsonlPath).size;
+        const isAppend = reindexStrategy === "append" && existingSession !== undefined;
         updateSessionMetadata(db, {
           session_id: sessionDbId,
           indexed_offset: newOffset,
           indexed_at: new Date().toISOString(),
-          turn_count: turns.length,
-          started_at: startedAt,
+          // An appended segment that starts with assistant text continues the
+          // last indexed turn rather than starting a new one.
+          turn_count: isAppend
+            ? (existingSession!.turn_count ?? 0) + turns.length - (records[0]?.type === "assistant" ? 1 : 0)
+            : turns.length,
+          // On append keep the session's original start and opening request
+          started_at: isAppend ? (existingSession!.started_at ?? startedAt) : startedAt,
           ended_at: endedAt,
           branch,
           model,
-          intent,
+          intent: isAppend ? (existingSession!.intent ?? intent) : intent,
           jsonl_size: sessionInfo.size,
           jsonl_mtime: sessionInfo.mtime,
         });

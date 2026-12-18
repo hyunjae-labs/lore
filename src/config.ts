@@ -107,6 +107,10 @@ export const CONFIG = {
   get codexSessionsDir() {
     return process.env.CODEX_SESSIONS_DIR || join(homedir(), ".codex", "sessions");
   },
+  /** Google Antigravity CLI (agy) data directory (holds conversations/*.db). */
+  get agyDir() {
+    return process.env.AGY_DIR || join(homedir(), ".gemini", "antigravity-cli");
+  },
   /** Upper bound for chunk size; presets may use a smaller chunkTokens. */
   maxChunkTokens: 1000,
   shortTurnThreshold: 50,

@@ -14,7 +14,7 @@ export interface SessionInfo {
   jsonlPath: string;      // full path to .jsonl file
   size: number;           // file size in bytes
   mtime: number;          // modification time (ms since epoch)
-  format?: "claude" | "codex";  // undefined means "claude" (backward compat)
+  format?: "claude" | "codex" | "agy";  // undefined means "claude" (backward compat)
 }
 
 export function scanProjects(baseDir?: string): ProjectInfo[] {

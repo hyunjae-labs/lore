@@ -10,8 +10,9 @@ Lore uses an **opt-out (blacklist) model**: ALL projects are indexed by default.
 **Two source agents are indexed in the same DB:**
 - **Claude Code** sessions from `~/.claude/projects/` (override with `CLAUDE_PROJECTS_DIR`)
 - **OpenAI Codex CLI** sessions from `~/.codex/sessions/` (override with `CODEX_SESSIONS_DIR`)
+- **Google Antigravity CLI (agy)** conversations from `~/.gemini/antigravity-cli/conversations/` (override with `AGY_DIR`)
 
-Codex sessions are grouped by `cwd` (read from each file's `session_meta` line) and surfaced as virtual projects with a `codex-` `dirName` prefix. The same project working directory may appear twice in the list — once as a Claude Code project (no prefix) and once as a Codex project (`codex-` prefix). They are independent rows; excluding one does not affect the other.
+Codex sessions are grouped by `cwd` (read from each file's `session_meta` line) and surfaced as virtual projects with a `codex-` `dirName` prefix. The same project working directory may appear twice in the list — once as a Claude Code project (no prefix) and once as a Codex project (`codex-` prefix). They are independent rows; excluding one does not affect the other. agy conversations work the same way: grouped by workspace folder, `agy-` `dirName` prefix.
 
 ## First-Time Setup
 

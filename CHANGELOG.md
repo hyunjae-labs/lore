@@ -5,7 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - Unreleased
+## [0.5.0] - 2026-12-18
+
+### Added
+- **Google Antigravity CLI (`agy`) conversation indexing** ([#10](https://github.com/hyunjae-labs/lore/issues/10)). Conversations in `~/.gemini/antigravity-cli/conversations/<id>.db` are indexed alongside Claude Code and Codex sessions. Each database is opened read-only and its step payloads are decoded (user messages, replies, thinking, one-line tool-call summaries). Conversations are grouped by workspace folder (from `conversation_summaries.db`) into `agy-<path>` virtual projects; subagent conversations are skipped. Incremental indexing resumes from the last indexed step, and a conversation whose step count shrank is indexed again. Override the location with `AGY_DIR`.
+- README: `agy mcp add lore npx -y getlore`.
+
+### Fixed
+- Exclusions of Codex (and agy) virtual projects were dropped from `config.json` on the next index run, because only Claude Code project folders counted as existing.
+- `manage_projects` exclude/include and `index --project` now accept Codex and agy virtual projects.
+- Assistant text at the start of an appended segment (a turn that continued after the previous index run) was dropped; it now forms a turn of its own.
+- An appended session's `turn_count` was reset to the number of new turns; it now accumulates.
+
+## [0.4.0] - Unreleased (shipped in 0.5.0)
 
 ### Added
 - **Embedding model presets.** `granite-97m-r2` (`philipp-zettl/granite-embedding-97m-multilingual-r2-ONNX`, fp32, CLS pooling, no prefixes, 2048-token input, batch size 1) and `e5-small` (the previous model, unchanged settings). Select with `LORE_EMBED_MODEL` or `embedding_model` in `~/.lore/config.json`.
