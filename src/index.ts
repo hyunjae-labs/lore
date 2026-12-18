@@ -72,7 +72,9 @@ if (args[0] === "index") {
   console.error(`lore: ${resultData.message || resultData.status}`);
 
   if (resultData.status === "started") {
-    await waitForIndexComplete();
+    // Wait for the whole run (the default 60 s limit made the CLI, and the
+    // SessionEnd hook, stop large runs after a minute).
+    await waitForIndexComplete(Number.POSITIVE_INFINITY);
     const final = getIndexProgress();
     console.error(`lore: done — ${final.sessionsIndexed} indexed, ${final.sessionsSkipped} skipped, ${final.chunksCreated} chunks`);
   }

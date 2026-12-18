@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exclusions of Codex (and agy) virtual projects were dropped from `config.json` on the next index run, because only Claude Code project folders counted as existing.
 - `manage_projects` exclude/include and `index --project` now accept Codex and agy virtual projects.
 - Assistant text at the start of an appended segment (a turn that continued after the previous index run) was dropped; it now forms a turn of its own.
+- `getlore index` (and the SessionEnd hook that runs it) stopped waiting after 60 seconds and exited with the run unfinished; it now waits for the whole run.
 - An appended session's `turn_count` was reset to the number of new turns; it now accumulates.
 
 ## [0.4.0] - Unreleased (shipped in 0.5.0)
