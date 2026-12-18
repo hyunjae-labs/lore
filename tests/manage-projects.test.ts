@@ -51,6 +51,8 @@ beforeEach(() => {
   // Point CODEX_SESSIONS_DIR at an empty dir so real ~/.codex/sessions don't leak in
   process.env.CODEX_SESSIONS_DIR = join(tempDir, "codex-empty");
   mkdirSync(join(tempDir, "codex-empty"), { recursive: true });
+  // Same for agy (Google Antigravity CLI) conversations
+  process.env.AGY_DIR = join(tempDir, "agy-empty");
 
   // Reset config each test
   saveUserConfig({ excluded_projects: [] });
@@ -61,6 +63,7 @@ afterEach(() => {
   delete process.env.CLAUDE_PROJECTS_DIR;
   delete process.env.LORE_DIR;
   delete process.env.CODEX_SESSIONS_DIR;
+  delete process.env.AGY_DIR;
 });
 
 describe("manage_projects", () => {
@@ -257,6 +260,25 @@ describe("manage_projects", () => {
 
     delete process.env.CODEX_SESSIONS_DIR;
     delete process.env.CLAUDE_PROJECTS_DIR;
+    db.close();
+  });
+
+  it("list, exclude and include agy projects", async () => {
+    const { writeAgyConversation, writeAgySummaries, agyUserPayload } = await import("./helpers/agy-fixture.js");
+    const agyDir = join(tempDir, "agy");
+    writeAgyConversation(agyDir, "agy-conv-1", [{ type: 14, payload: agyUserPayload("hello") }]);
+    writeAgySummaries(agyDir, [{ id: "agy-conv-1", workspace: "/Users/test/web_app" }]);
+    process.env.AGY_DIR = agyDir;
+
+    const db = makeDb();
+    const list = JSON.parse((await handleManageProjects(db, { action: "list" })).content[0].text);
+    expect(list.projects.some((p: any) => p.dir_name === "agy--Users-test-web-app" && p.session_count === 1)).toBe(true);
+
+    const ex = JSON.parse((await handleManageProjects(db, { action: "exclude", projects: ["agy--Users-test-web-app"] })).content[0].text);
+    expect(ex.excluded).toEqual(["agy--Users-test-web-app"]);
+
+    const inc = JSON.parse((await handleManageProjects(db, { action: "include", projects: ["agy--Users-test-web-app"] })).content[0].text);
+    expect(inc.included).toEqual(["agy--Users-test-web-app"]);
     db.close();
   });
 });

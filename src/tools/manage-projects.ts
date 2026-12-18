@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { loadUserConfig, saveUserConfig, CONFIG } from "../config.js";
 import { scanProjects, scanSessions, scanCodexProjectsAndSessions } from "../indexer/scanner.js";
 import { deleteProjectData } from "../db/queries.js";
+import { scanAgyProjectsAndSessions } from "../indexer/agy.js";
 import { getIndexProgress } from "./index-tool.js";
 import { toolResult, toolError } from "./helpers.js";
 import { pathToDirName } from "../utils/path.js";
@@ -54,6 +55,15 @@ export async function handleManageProjects(
   const config = loadUserConfig();
   const projectsBaseDir = CONFIG.claudeProjectsDir;
   const allProjects = scanProjects(projectsBaseDir);
+  // Claude Code projects plus Codex and agy virtual projects, so all of them
+  // can be excluded and included again.
+  const codexProjectSessions = scanCodexProjectsAndSessions(CONFIG.codexSessionsDir);
+  const agyProjectSessions = scanAgyProjectsAndSessions(CONFIG.agyDir);
+  const allKnownProjects = [
+    ...allProjects,
+    ...codexProjectSessions.map(({ project }) => project),
+    ...agyProjectSessions.map(({ project }) => project),
+  ];
   const excludedSet = new Set(config.excluded_projects);
 
   if (params.action === "list") {
@@ -69,7 +79,6 @@ export async function handleManageProjects(
     });
 
     // Include Codex virtual projects in the list
-    const codexProjectSessions = scanCodexProjectsAndSessions(CONFIG.codexSessionsDir);
     const codexList = codexProjectSessions.map(({ project, sessions }) => ({
       dir_name: project.dirName,
       name: project.name,
@@ -77,7 +86,15 @@ export async function handleManageProjects(
       excluded: excludedSet.has(project.dirName),
     }));
 
-    const projectList = [...claudeList, ...codexList];
+    // Include agy (Google Antigravity CLI) virtual projects in the list
+    const agyList = agyProjectSessions.map(({ project, sessions }) => ({
+      dir_name: project.dirName,
+      name: project.name,
+      session_count: sessions.length,
+      excluded: excludedSet.has(project.dirName),
+    }));
+
+    const projectList = [...claudeList, ...codexList, ...agyList];
 
     projectList.sort((a, b) => {
       if (a.excluded !== b.excluded) return a.excluded ? 1 : -1;
@@ -106,7 +123,7 @@ export async function handleManageProjects(
     }
 
     // Resolve against ALL discovered projects
-    const { matched, not_found } = resolveProjectsByPath(params.projects, allProjects);
+    const { matched, not_found } = resolveProjectsByPath(params.projects, allKnownProjects);
 
     const excluded: string[] = [];
     const skipped: string[] = [];
@@ -152,7 +169,7 @@ export async function handleManageProjects(
 
     // Resolve against the excluded list
     const excludedProjects = config.excluded_projects.map((dirName) => {
-      const proj = allProjects.find((p) => p.dirName === dirName);
+      const proj = allKnownProjects.find((p) => p.dirName === dirName);
       return { dirName, dirPath: proj?.dirPath || "", name: proj?.name || dirName };
     });
 

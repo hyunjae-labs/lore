@@ -14,6 +14,7 @@ import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import { SCHEMA_SQL, VEC_TABLE_SQL } from "../src/db/schema.js";
 import { handleIndex, waitForIndexComplete, acquireLock, releaseLock } from "../src/tools/index-tool.js";
+import { agyReplyPayload, agyUserPayload, writeAgyConversation, writeAgySummaries } from "./helpers/agy-fixture.js";
 
 // ── helpers ────────────────────────────────────────────────────────────────
 
@@ -82,6 +83,8 @@ beforeEach(() => {
   const codexEmpty = join(tempDir, "codex-empty");
   mkdirSync(codexEmpty, { recursive: true });
   process.env.CODEX_SESSIONS_DIR = codexEmpty;
+  // Same for agy (Google Antigravity CLI) conversations
+  process.env.AGY_DIR = join(tempDir, "agy-empty");
 
   // Ensure a clean config for each test
   saveUserConfig({ excluded_projects: [] });
@@ -92,6 +95,7 @@ afterEach(() => {
   delete process.env.CLAUDE_PROJECTS_DIR;
   delete process.env.LORE_DIR;
   delete process.env.CODEX_SESSIONS_DIR;
+  delete process.env.AGY_DIR;
 });
 
 function makeCodexSession(dir: string, filename: string, cwd: string, userText: string): void {
@@ -663,6 +667,165 @@ describe("handleIndex", () => {
 
     delete process.env.CODEX_SESSIONS_DIR;
     delete process.env.CLAUDE_PROJECTS_DIR;
+    db.close();
+  }, 60000);
+});
+
+describe("handleIndex with agy (Google Antigravity CLI) conversations", () => {
+  function setupAgy(): string {
+    const agyDir = join(tempDir, "agy");
+    writeAgyConversation(agyDir, "agy-conv-1", [
+      { type: 14, payload: agyUserPayload("EXP-244 결과 알려줘") },
+      { type: 15, payload: agyReplyPayload({ text: "EXP-244 결과는 샤프 1.8입니다. 자세한 표는 reports 폴더에 있습니다." }) },
+    ]);
+    writeAgySummaries(agyDir, [{ id: "agy-conv-1", workspace: "/Users/test/quant-alpha" }]);
+    process.env.AGY_DIR = agyDir;
+    process.env.CLAUDE_PROJECTS_DIR = join(tempDir, "claude-empty");
+    mkdirSync(join(tempDir, "claude-empty"), { recursive: true });
+    return agyDir;
+  }
+
+  it("indexes agy conversations as agy- virtual projects", async () => {
+    setupAgy();
+    const db = makeDb();
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+
+    const projects = db.prepare("SELECT * FROM projects WHERE dir_name LIKE 'agy-%'").all() as any[];
+    expect(projects.map((p) => p.dir_name)).toEqual(["agy--Users-test-quant-alpha"]);
+
+    const session = db.prepare("SELECT * FROM sessions WHERE session_id = 'agy-conv-1'").get() as any;
+    expect(session.indexed_offset).toBe(2);
+    expect(session.intent).toBe("EXP-244 결과 알려줘");
+
+    const chunks = db.prepare("SELECT content FROM chunks").all() as any[];
+    expect(chunks.length).toBe(1);
+    expect(chunks[0].content).toContain("샤프 1.8");
+    db.close();
+  }, 60000);
+
+  it("appends only new steps on the next run", async () => {
+    const agyDir = setupAgy();
+    const db = makeDb();
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+
+    writeAgyConversation(agyDir, "agy-conv-1", [
+      { type: 14, payload: agyUserPayload("EXP-245 도 돌려줘. 이번에는 레버리지를 두 배로 바꿔서 같은 기간으로 비교해 줘.") },
+      { type: 15, payload: agyReplyPayload({ text: "EXP-245 결과는 샤프 1.2입니다. 레버리지를 올리니 낙폭이 커졌습니다." }) },
+    ], 2);
+    // Make sure size/mtime differ from the first run
+    const { utimesSync } = await import("node:fs");
+    const future = new Date(Date.now() + 10_000);
+    utimesSync(join(agyDir, "conversations", "agy-conv-1.db"), future, future);
+
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+
+    const session = db.prepare("SELECT * FROM sessions WHERE session_id = 'agy-conv-1'").get() as any;
+    expect(session.indexed_offset).toBe(4);
+    const chunks = db.prepare("SELECT chunk_index, content FROM chunks ORDER BY chunk_index").all() as any[];
+    expect(chunks.length).toBe(2);
+    expect(chunks[0].content).toContain("EXP-244");
+    expect(chunks[1].content).toContain("EXP-245");
+    expect(chunks[1].chunk_index).toBe(1);
+    expect(session.turn_count).toBe(2);
+    db.close();
+  }, 60000);
+
+  it("skips a conversation whose file changed but has no new steps", async () => {
+    const agyDir = setupAgy();
+    const db = makeDb();
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+
+    // Opening a WAL database can create/touch the -wal file: size and mtime change
+    const { utimesSync, writeFileSync: wf } = await import("node:fs");
+    const dbFile = join(agyDir, "conversations", "agy-conv-1.db");
+    wf(dbFile + "-wal", "");
+    const future = new Date(Date.now() + 10_000);
+    utimesSync(dbFile, future, future);
+
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+
+    const session = db.prepare("SELECT * FROM sessions WHERE session_id = 'agy-conv-1'").get() as any;
+    expect(session.indexed_offset).toBe(2);
+    expect(session.turn_count).toBe(1);
+    expect(session.jsonl_mtime).toBeGreaterThan(Date.now());
+    expect((db.prepare("SELECT COUNT(*) AS c FROM chunks").get() as any).c).toBe(1);
+    db.close();
+  }, 60000);
+
+  it("keeps assistant text of a turn that continues across index runs", async () => {
+    const agyDir = setupAgy();
+    const db = makeDb();
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+
+    writeAgyConversation(agyDir, "agy-conv-1", [
+      { type: 15, payload: agyReplyPayload({ text: "추가 분석: EXP-244 의 월별 수익률 표를 reports/exp244_monthly.md 에 저장했습니다." }) },
+    ], 2);
+    const { utimesSync } = await import("node:fs");
+    const future = new Date(Date.now() + 10_000);
+    utimesSync(join(agyDir, "conversations", "agy-conv-1.db"), future, future);
+
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+
+    const contents = (db.prepare("SELECT content FROM chunks ORDER BY chunk_index").all() as any[]).map((c) => c.content);
+    expect(contents.some((c) => c.includes("exp244_monthly.md"))).toBe(true);
+    const session = db.prepare("SELECT * FROM sessions WHERE session_id = 'agy-conv-1'").get() as any;
+    expect(session.turn_count).toBe(1);
+    expect(session.intent).toBe("EXP-244 결과 알려줘");
+    db.close();
+  }, 60000);
+
+  it("retries a conversation whose read failed", async () => {
+    const agyDir = setupAgy();
+    const dbFile = join(agyDir, "conversations", "agy-conv-1.db");
+    const { readFileSync: rf, writeFileSync: wf } = await import("node:fs");
+    const good = rf(dbFile);
+    wf(dbFile, "not a database");
+    const db = makeDb();
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+    expect((db.prepare("SELECT COUNT(*) AS c FROM chunks").get() as any).c).toBe(0);
+
+    wf(dbFile, good); // same size/mtime trick is not needed: the failed read forgot the size
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+    expect((db.prepare("SELECT COUNT(*) AS c FROM chunks").get() as any).c).toBe(1);
+    db.close();
+  }, 60000);
+
+  it("keeps agy exclusions even when no agy conversations are found", async () => {
+    process.env.AGY_DIR = join(tempDir, "agy-missing");
+    process.env.CLAUDE_PROJECTS_DIR = join(tempDir, "claude-empty");
+    mkdirSync(join(tempDir, "claude-empty"), { recursive: true });
+    saveUserConfig({ excluded_projects: ["agy--Users-test-quant-alpha", "codex--Users-test-x", "-Users-test-gone"] });
+    const db = makeDb();
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+    expect(loadUserConfig().excluded_projects).toEqual(["agy--Users-test-quant-alpha", "codex--Users-test-x"]);
+    db.close();
+  }, 60000);
+
+  it("keeps an agy project exclusion across index runs", async () => {
+    setupAgy();
+    saveUserConfig({ excluded_projects: ["agy--Users-test-quant-alpha"] });
+    const db = makeDb();
+    await handleIndex(db, {});
+    await waitForIndexComplete();
+
+    expect(loadUserConfig().excluded_projects).toEqual(["agy--Users-test-quant-alpha"]);
+    expect((db.prepare("SELECT COUNT(*) AS c FROM chunks").get() as any).c).toBe(0);
+
+    // An explicit project request still indexes it
+    const res = await handleIndex(db, { project: "agy--Users-test-quant-alpha" });
+    expect(JSON.parse(res.content[0].text).status).toBe("started");
+    await waitForIndexComplete();
+    expect((db.prepare("SELECT COUNT(*) AS c FROM chunks").get() as any).c).toBe(1);
     db.close();
   }, 60000);
 });

@@ -182,6 +182,8 @@ beforeAll(() => {
   const codexEmpty = join(tempDir, "codex-empty");
   mkdirSync(codexEmpty, { recursive: true });
   process.env.CODEX_SESSIONS_DIR = codexEmpty;
+  // Same for agy (Google Antigravity CLI) conversations
+  process.env.AGY_DIR = join(tempDir, "agy-empty");
 
   // Create a project dir with one realistic JSONL session
   const projectPath = join(projectsDir, PROJECT_DIR_NAME);
@@ -200,6 +202,7 @@ afterAll(() => {
   delete process.env.CLAUDE_PROJECTS_DIR;
   delete process.env.LORE_DIR;
   delete process.env.CODEX_SESSIONS_DIR;
+  delete process.env.AGY_DIR;
 });
 
 // ── tests ────────────────────────────────────────────────────────────────────
