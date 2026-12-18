@@ -184,7 +184,7 @@ If it is interrupted, the old index stays in place; run the same command again a
 | `CODEX_SESSIONS_DIR` | `~/.codex/sessions` | OpenAI Codex CLI rollouts location |
 | `AGY_DIR` | `~/.gemini/antigravity-cli` | Google Antigravity CLI data directory (contains `conversations/`) |
 | `LORE_EMBED_MODEL` | `granite-97m-r2` | Embedding preset for new DBs and `getlore reembed` (`granite-97m-r2` or `e5-small`) |
-| `LORE_DEVICE` | `auto` | ONNX Runtime device (`auto`, `cpu`, `cuda`, ...) |
+| `LORE_DEVICE` | `auto` | ONNX Runtime device. `auto` uses CUDA only when an NVIDIA driver and the CUDA 12 libraries are found, else CPU. Set `cpu` or `cuda` to force one |
 
 </details>
 
