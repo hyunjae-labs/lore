@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-19
+
+### Fixed
+- **Indexing failed on Linux x64 machines without a working CUDA setup** ([#10](https://github.com/hyunjae-labs/lore/issues/10)). The default device was transformers.js `auto`, which tries the CUDA provider first on every Linux x64 machine; when that failed, the CPU fallback failed with the same error, so nothing was indexed. lore now picks the device itself: CUDA only when an NVIDIA driver and the CUDA 12 libraries are both present, otherwise CPU (with a hint when the driver is there but the libraries are not). `LORE_DEVICE` still overrides it.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

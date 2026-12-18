@@ -1,4 +1,7 @@
 import { pipeline, type FeatureExtractionPipeline } from "@huggingface/transformers";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { EMBEDDING_PRESETS, LEGACY_EMBEDDING_MODEL, type EmbeddingPreset } from "../config.js";
 
 // One pipeline per preset, created lazily and shared.
@@ -19,45 +22,92 @@ async function createPipeline(preset: EmbeddingPreset, device: string): Promise<
   return p;
 }
 
+export interface DeviceProbe {
+  platform: NodeJS.Platform;
+  arch: string;
+  /** NVIDIA kernel driver loaded (Linux: /proc/driver/nvidia/version exists). */
+  hasNvidiaDriver: boolean;
+  /** CUDA 12 runtime libraries that onnxruntime's CUDA provider needs can be found. */
+  hasCudaLibs: boolean;
+}
+
+const CUDA_LIBS = ["libcublasLt.so.12", "libcudart.so.12", "libcudnn.so.9"];
+
+function findLibrary(name: string): boolean {
+  const dirs = [
+    ...(process.env.LD_LIBRARY_PATH ?? "").split(":"),
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib64",
+    "/usr/lib",
+    "/usr/local/lib",
+    "/usr/local/cuda/lib64",
+    "/usr/local/cuda/targets/x86_64-linux/lib",
+  ].filter(Boolean);
+  if (dirs.some((d) => existsSync(join(d, name)))) return true;
+  try {
+    // The dynamic linker cache covers libraries installed in other places.
+    return execFileSync("ldconfig", ["-p"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).includes(name);
+  } catch {
+    return false;
+  }
+}
+
+export function probeDevice(): DeviceProbe {
+  const isLinuxX64 = process.platform === "linux" && process.arch === "x64";
+  const hasNvidiaDriver = isLinuxX64 && existsSync("/proc/driver/nvidia/version");
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    hasNvidiaDriver,
+    hasCudaLibs: hasNvidiaDriver && CUDA_LIBS.every(findLibrary),
+  };
+}
+
+/**
+ * Device to ask transformers.js for.
+ *
+ * - LORE_DEVICE set to anything but "auto": used as given.
+ * - Otherwise CUDA only when an NVIDIA driver and the CUDA 12 libraries are
+ *   both present, else CPU. transformers.js's own "auto" tries CUDA first on
+ *   every Linux x64 machine, and after that fails every later session in the
+ *   process fails with the same error, so a CPU fallback cannot recover.
+ */
+export function resolveDevice(requested: string | undefined, probe: DeviceProbe): { device: string; warning?: string } {
+  const want = requested?.trim().toLowerCase();
+  if (want && want !== "auto") return { device: want };
+  if (probe.hasNvidiaDriver && probe.hasCudaLibs) return { device: "cuda" };
+  if (probe.hasNvidiaDriver) {
+    return {
+      device: "cpu",
+      warning: [
+        "[lore] NVIDIA driver found, but the CUDA 12 libraries onnxruntime needs (libcublasLt.so.12, libcudart.so.12, libcudnn.so.9) are not, so lore uses the CPU (slower indexing).",
+        "To use the GPU: pip install nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-runtime-cu12, add their lib folders to LD_LIBRARY_PATH, then set LORE_DEVICE=cuda.",
+        "To hide this message: LORE_DEVICE=cpu",
+      ].join("\n"),
+    };
+  }
+  return { device: "cpu" };
+}
+
 async function initPipeline(preset: EmbeddingPreset): Promise<FeatureExtractionPipeline> {
   const cached = initPromises.get(preset.name);
   if (cached) return cached;
 
-  const device = process.env.LORE_DEVICE || "auto";
+  const { device, warning } = resolveDevice(process.env.LORE_DEVICE, probeDevice());
+  if (warning) console.error(warning);
 
   const promise = (async () => {
-    if (device === "auto") {
-      try {
-        return await createPipeline(preset, "auto");
-      } catch (err) {
-        const msg = String(err);
-        const isCudaMissing = msg.includes("libcublasLt") || msg.includes("libcudart") ||
-          msg.includes("providers_cuda") || msg.includes("CUDA");
-
-        if (isCudaMissing) {
-          // GPU exists but CUDA libraries not found — guide user to fix
-          console.error([
-            "[lore] NVIDIA GPU detected but required CUDA libraries are missing.",
-            "Without GPU acceleration, indexing will be extremely slow (CPU only).",
-            "",
-            "Quick fix (pip):",
-            "  pip install nvidia-cublas-cu12 nvidia-cudnn-cu12",
-            '  export LD_LIBRARY_PATH=$(python3 -c "import nvidia.cublas.lib, nvidia.cudnn.lib; print(nvidia.cublas.lib.__path__[0]+\\\":\\\"+nvidia.cudnn.lib.__path__[0])"):$LD_LIBRARY_PATH',
-            "",
-            "Or force CPU mode: LORE_DEVICE=cpu",
-            "Falling back to CPU for now...",
-          ].join("\n"));
-        } else {
-          console.error("[lore] Auto device failed, falling back to CPU:", msg.slice(0, 200));
-        }
-
-        // Fallback to CPU — slow but functional
-        return await createPipeline(preset, "cpu");
+    try {
+      return await createPipeline(preset, device);
+    } catch (err) {
+      const msg = String(err);
+      if (device !== "cpu" && /cuda|cublas|cudnn|cudart|provider/i.test(msg)) {
+        throw new Error(
+          `${msg}\n[lore] Could not start the "${device}" device. Set LORE_DEVICE=cpu to use the CPU.`
+        );
       }
+      throw err;
     }
-
-    // Explicit device from env var (cpu, cuda, coreml, etc.)
-    return await createPipeline(preset, device);
   })();
 
   initPromises.set(preset.name, promise);

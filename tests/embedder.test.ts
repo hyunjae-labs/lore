@@ -45,3 +45,36 @@ describe("Embedder", () => {
     expect(similarity).toBeGreaterThan(0.7);
   }, 60000);
 });
+
+import { resolveDevice, type DeviceProbe } from "../src/embedder/index.js";
+
+describe("resolveDevice", () => {
+  const linux = (hasNvidiaDriver: boolean, hasCudaLibs: boolean): DeviceProbe => ({
+    platform: "linux", arch: "x64", hasNvidiaDriver, hasCudaLibs,
+  });
+
+  it("uses CPU on Linux without an NVIDIA driver (no CUDA attempt)", () => {
+    expect(resolveDevice(undefined, linux(false, false))).toEqual({ device: "cpu" });
+    expect(resolveDevice("auto", linux(false, false))).toEqual({ device: "cpu" });
+  });
+
+  it("uses CPU with a hint when the driver is there but CUDA libraries are missing", () => {
+    const r = resolveDevice(undefined, linux(true, false));
+    expect(r.device).toBe("cpu");
+    expect(r.warning).toContain("LORE_DEVICE=cuda");
+  });
+
+  it("uses CUDA when driver and libraries are present", () => {
+    expect(resolveDevice(undefined, linux(true, true))).toEqual({ device: "cuda" });
+  });
+
+  it("uses CPU on macOS", () => {
+    expect(resolveDevice(undefined, { platform: "darwin", arch: "arm64", hasNvidiaDriver: false, hasCudaLibs: false }))
+      .toEqual({ device: "cpu" });
+  });
+
+  it("honours an explicit LORE_DEVICE", () => {
+    expect(resolveDevice("cuda", linux(false, false))).toEqual({ device: "cuda" });
+    expect(resolveDevice(" CPU ", linux(true, true))).toEqual({ device: "cpu" });
+  });
+});
