@@ -122,6 +122,8 @@ source: lore://<session_id>/<chunk_id>
 
 `python3 scripts/scribe.py --project <dir> verify` checks those links read-only against the local `~/.lore/lore.db` (or `$LORE_DB`) when it exists, along with project file paths and `http(s)://` URLs. Why the split looks this way, and how scribe's `supersedes` and `verify` work, is in `docs/ARCHITECTURE.md` of the [scribe](https://github.com/hyunjae-labs/scribe) repository.
 
+Check scribe first for the current rule or decision. Search lore only when scribe has no answer (or its matches are ambiguous), when provenance or rationale is needed (for example following a note's `source: lore://<session_id>/<chunk_id>`), or when the user asks about a past conversation or event. When a lore lookup surfaces a durable rule or a changed decision, promote it back into a scribe note, with `supersedes:` if it replaces an older one.
+
 ## Why This Exists
 
 Claude Code stores every conversation as a JSONL transcript in `~/.claude/projects/`, OpenAI Codex CLI stores its rollouts in `~/.codex/sessions/YYYY/MM/DD/`, and Google Antigravity CLI keeps one SQLite file per conversation in `~/.gemini/antigravity-cli/conversations/`. After a few weeks, you have hundreds of sessions across dozens of projects, often spread across several agents -- discussions about architecture decisions, debugging sessions, code reviews, and design explorations.
