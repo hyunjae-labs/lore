@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
-import { SCHEMA_SQL, VEC_TABLE_SQL } from "../src/db/schema.js";
+import { SCHEMA_SQL, VEC_TABLE_SQL, FTS_TABLE_SQL } from "../src/db/schema.js";
 import {
   upsertProject,
   upsertSession,
@@ -30,6 +30,7 @@ function makeDb(): Database.Database {
   db.pragma("journal_mode = WAL");
   db.exec(SCHEMA_SQL);
   db.exec(VEC_TABLE_SQL);
+  db.exec(FTS_TABLE_SQL);
   return db;
 }
 
@@ -297,6 +298,79 @@ describe("handleSearch", () => {
       const embedder = await vi.mocked(getEmbedder).mock.results[0].value;
       expect(vi.mocked(getEmbedder).mock.calls[0][0]?.name).toBe("granite-97m-r2");
       expect(vi.mocked(embedder.embed)).toHaveBeenLastCalledWith("카톡 설정");
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  // ── 8. Hybrid mode indicator on normal search ───────────────────────────
+
+  it("reports mode: hybrid when embedding succeeds", async () => {
+    seedIndexedSession(db, {
+      projectDirName: "-Users-test-hybrid-mode",
+      projectName: "hybrid-mode",
+      projectPath: "/Users/test/hybrid-mode",
+      sessionUuid: "aaaaaaaa-bbbb-cccc-dddd-666666666666",
+      chunkContent: "deployment rollout checklist",
+      embedding: new Float32Array(384).fill(0.9),
+    });
+
+    const response = await handleSearch(db, { query: "deployment rollout" });
+    const parsed = JSON.parse(response.content[0].text);
+    expect(parsed.status).toBe("ok");
+    expect(parsed.mode).toBe("hybrid");
+    expect(parsed.warning).toBeUndefined();
+  });
+
+  // ── 9. FTS-only fallback when the embedder cannot initialize ────────────
+
+  it("falls back to FTS5 search when the embedder fails to initialize", async () => {
+    seedIndexedSession(db, {
+      projectDirName: "-Users-test-fallback-init",
+      projectName: "fallback-init",
+      projectPath: "/Users/test/fallback-init",
+      sessionUuid: "aaaaaaaa-bbbb-cccc-dddd-777777777777",
+      chunkContent: "deployment pipeline rollout checklist",
+      embedding: new Float32Array(384).fill(0.9),
+    });
+    vi.mocked(getEmbedder).mockRejectedValueOnce(new Error("model load failed"));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await handleSearch(db, { query: "deployment pipeline rollout" });
+      const parsed = JSON.parse(response.content[0].text);
+      expect(parsed.status).toBe("ok");
+      expect(parsed.mode).toBe("fts_fallback");
+      expect(parsed.warning).toMatch(/keyword|FTS/i);
+      expect(parsed.result_count).toBeGreaterThanOrEqual(1);
+      expect(parsed.results[0].content).toContain("deployment pipeline rollout");
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  // ── 10. FTS-only fallback when embedding throws ─────────────────────────
+
+  it("falls back to FTS5 search when embed() throws", async () => {
+    seedIndexedSession(db, {
+      projectDirName: "-Users-test-fallback-throw",
+      projectName: "fallback-throw",
+      projectPath: "/Users/test/fallback-throw",
+      sessionUuid: "aaaaaaaa-bbbb-cccc-dddd-888888888888",
+      chunkContent: "retry queue backoff checkpoint",
+      embedding: new Float32Array(384).fill(0.9),
+    });
+    vi.mocked(getEmbedder).mockResolvedValueOnce({
+      embed: vi.fn().mockRejectedValue(new Error("onnx runtime failure")),
+      embedBatch: vi.fn(),
+    } as any);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await handleSearch(db, { query: "retry queue backoff" });
+      const parsed = JSON.parse(response.content[0].text);
+      expect(parsed.status).toBe("ok");
+      expect(parsed.mode).toBe("fts_fallback");
+      expect(parsed.result_count).toBe(1);
+      expect(parsed.results[0].content).toContain("retry queue backoff");
     } finally {
       errSpy.mockRestore();
     }
