@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.claude/
+.entire/
+.DS_Store

@@ -1,0 +1,343 @@
+{
+  "description": "Synthetic fixture corpus for the lore retrieval benchmark. Every project, person, error and incident here is fictional and written for this benchmark; no real conversation, email or user data is included. run-eval.ts turns each session into a Claude Code JSONL file (one user/assistant line per turn) and indexes it with the real lore pipeline.",
+  "notes": [
+    "`dir` is the directory name lore sees under CLAUDE_PROJECTS_DIR (Claude Code's slug for the project path); the substring after the last '-' group is what `search` filters on with `project`.",
+    "`date` sets the session's timestamps: first turn at 09:00 UTC, each following turn 5 minutes later.",
+    "Each turn becomes one user line and one assistant line in the JSONL. Turns are kept long enough that the chunker (short-turn threshold 50 estimated tokens) keeps one chunk per turn."
+  ],
+  "projects": [
+    {
+      "dir": "-home-dev-projects-checkout-api",
+      "cwd": "/home/dev/projects/checkout-api",
+      "sessions": [
+        {
+          "id": "checkout-idempotency-01",
+          "branch": "feature/idempotency",
+          "date": "2026-02-10",
+          "turns": [
+            {
+              "user": "Our checkout endpoint is creating duplicate charges when the mobile client retries a timed-out POST /v2/payments request. How should we make charge creation idempotent?",
+              "assistant": "Add an Idempotency-Key header and enforce it at the database layer. Create a unique index on payments(idempotency_key) and insert the payment row first; on conflict, return the existing payment instead of charging again. The unique violation you will see is `23505 duplicate key value violates unique constraint \"payments_idempotency_key_key\"`, so handle SQLSTATE 23505 in the repository and map it to a 200 replay rather than a 409. Keep the client key for at least 24 hours."
+            },
+            {
+              "user": "Should the idempotency lookup live in Redis or in PostgreSQL?",
+              "assistant": "Use PostgreSQL. A Redis SETNX lock expires and leaves a window where the payment exists but the lock is gone; the unique constraint on payments(idempotency_key) is the only check that is atomic with the charge row itself. Cache the response body in a jsonb column on the existing payment row so replays return the exact original response without calling the gateway again."
+            }
+          ]
+        },
+        {
+          "id": "checkout-tax-rounding-01",
+          "branch": "fix/tax-rounding",
+          "date": "2026-02-18",
+          "turns": [
+            {
+              "user": "Customers in the KRW checkout are seeing totals that differ by one won between the cart page and the receipt. Where is the rounding drift coming from?",
+              "assistant": "The cart computes VAT with JavaScript floating point: `Math.round(subtotal * 0.1)` on a float subtotal. Store and compute every amount as integer minor units (KRW has zero decimals), and apply rounding only once, on the final line total. Move the calculation into a shared `computeTaxMinorUnits()` helper in `src/pricing/tax.ts` so the shopping basket and the receipt call the same function."
+            },
+            {
+              "user": "Our refund flow also recalculates the tax on partial refunds. Does the same helper work there?",
+              "assistant": "Yes, but allocate the refunded tax proportionally to the line items being refunded instead of recomputing from the refunded subtotal. Use the largest-remainder method to distribute leftover minor units across lines, so that the sum of per-line tax always equals the tax on the refunded amount. Add a unit test with three 333-won lines where the total tax is 100 won."
+            }
+          ]
+        },
+        {
+          "id": "checkout-retry-queue-01",
+          "branch": "feature/retry-queue",
+          "date": "2026-03-02",
+          "turns": [
+            {
+              "user": "Failed card authorizations should be retried automatically tomorrow morning. What should we build for the failed-payment retry queue?",
+              "assistant": "First pass: create a `payments_retry_queue` table in PostgreSQL with columns id, payment_id, attempt, next_attempt_at and a status column, and schedule retries with a pg_cron job that runs every 15 minutes. This keeps everything in one database and needs no new infrastructure. Process rows with `SELECT ... FOR UPDATE SKIP LOCKED` so two workers never pick the same payment."
+            },
+            {
+              "user": "Runway is 5 retries with exponential backoff, right? Can we add that to the table?",
+              "assistant": "Yes. Compute `next_attempt_at = now() + interval '1 minute' * power(2, attempt)` capped at 6 hours, and give up after 5 attempts by setting status to exhausted. Also add an index on (status, next_attempt_at) so the pg_cron job does not scan the whole `payments_retry_queue` table on every tick."
+            },
+            {
+              "user": "We just got a platform mandate: no new pg_cron jobs on the main PostgreSQL cluster. Where should the retry queue live now?",
+              "assistant": "Final decision: drop the `payments_retry_queue` table and the pg_cron approach entirely and move retries to an SQS FIFO queue with `DelaySeconds` per message. A separate worker named retry-worker consumes the queue, re-authorizes the payment and re-publishes the message with a longer delay on failure. Delete the pg_cron job and the migration that created `payments_retry_queue` before this ships."
+            }
+          ]
+        },
+        {
+          "id": "checkout-webhook-verify-01",
+          "branch": "main",
+          "date": "2026-03-20",
+          "turns": [
+            {
+              "user": "The payment gateway webhook is accepting forged requests in staging. How do we verify the signature?",
+              "assistant": "Verify the HMAC-SHA256 signature in the `X-Checkout-Signature` header against the raw request body using the shared webhook secret, and compare with `crypto.timingSafeEqual`. Reject any request whose timestamp header is older than 5 minutes to block replay attacks. Store the secret in `CHECKOUT_WEBHOOK_SECRET` and never parse the JSON before verifying the signature."
+            },
+            {
+              "user": "Do we need to worry about multiple signatures during secret rotation?",
+              "assistant": "Yes: accept a list of active secrets and try each one during the rotation window. Return 200 as soon as any secret validates so the gateway does not keep retrying a delivered event; log which secret version matched."
+            }
+          ]
+        },
+        {
+          "id": "checkout-chores-01",
+          "branch": "chore/lint",
+          "date": "2026-03-25",
+          "turns": [
+            {
+              "user": "Can we switch the repo from ESLint to Biome? The lint step in CI takes almost two minutes.",
+              "assistant": "Biome is a single Rust binary and runs the whole `src` folder in about 200 milliseconds, so yes. Remove the .eslintrc files, add a `biome.json` with the recommended rules, and change the CI step to `npx biome check .`. Keep the formatting options identical to the current Prettier config so the first commit does not reformat unrelated files."
+            },
+            {
+              "user": "The pre-commit hook runs on every staged file and is slow when I amend commits. Any quick win?",
+              "assistant": "Run the hook only on staged files with `git diff --cached --name-only --diff-filter=ACM`, and skip it for merge commits. Also cache the Biome binary path in the hook script instead of resolving it through npx on every run; that removes most of the startup delay."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "dir": "-home-dev-projects-inventory-dashboard",
+      "cwd": "/home/dev/projects/inventory-dashboard",
+      "sessions": [
+        {
+          "id": "inventory-sqlite-lock-01",
+          "branch": "fix/sqlite-lock",
+          "date": "2026-02-05",
+          "turns": [
+            {
+              "user": "The Electron desktop app throws `SQLITE_BUSY: database is locked` whenever the dashboard and the sync worker write at the same time. How do we fix it?",
+              "assistant": "Enable WAL journal mode with `PRAGMA journal_mode=WAL;` when the database is opened, and set `PRAGMA busy_timeout=5000;` so a second writer waits instead of failing immediately. Keep the sync worker to short transactions and avoid holding an open transaction while the charts render. WAL does not work on network drives, so keep the database in the local app data folder."
+            },
+            {
+              "user": "After turning on WAL we still saw one busy error during the nightly import. What else could hold the lock?",
+              "assistant": "The nightly import opened a `BEGIN EXCLUSIVE` transaction for the whole file. Switch it to a normal `BEGIN IMMEDIATE` transaction and commit in batches of 500 rows, so the dashboard's reads are never blocked for the entire import."
+            }
+          ]
+        },
+        {
+          "id": "inventory-table-render-01",
+          "branch": "feature/virtual-table",
+          "date": "2026-02-22",
+          "turns": [
+            {
+              "user": "The stock table freezes for three or four seconds whenever a warehouse with 50,000 SKUs is selected. How can we make it scroll smoothly?",
+              "assistant": "Render only the visible rows with a windowing library such as react-window; drawing 50,000 DOM rows is the cause of the freeze. Give each row a fixed height of 36px, memoize the row component with React.memo, and move sorting and filtering into a web worker so the main thread only receives the slice of ids to paint."
+            },
+            {
+              "user": "Does virtualization break the Ctrl+F browser search or the print view?",
+              "assistant": "Browser find only sees rendered rows, so add an in-app search box backed by the same filtered index. For printing, switch to a paginated print route that renders 100 rows per page without virtualization; keep the virtualized grid for on-screen use."
+            }
+          ]
+        },
+        {
+          "id": "inventory-csv-export-01",
+          "branch": "feature/csv-stream",
+          "date": "2026-03-08",
+          "turns": [
+            {
+              "user": "Exporting the whole inventory to CSV crashes the app with `FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory`. What is the best fix?",
+              "assistant": "First idea was to raise the heap with `--max-old-space-size=8192` and build one big CSV string; that only delays the crash. Instead, stream the export: open a write stream to the .csv file, iterate rows with the better-sqlite3 `.iterate()` cursor, write each row with a backpressure check (`if (!stream.write(line)) await once(stream, 'drain')`), and use a transform stream to escape quotes."
+            },
+            {
+              "user": "The export currently locks the UI for two minutes even after streaming. Can we move it off the renderer?",
+              "assistant": "Run the export in a utility process with Node's `utilityProcess.fork()`, send progress messages back over the MessagePort every 1,000 rows, and let the user keep working. The streaming writer from the previous turn can be reused unchanged inside the worker."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "dir": "-home-dev-projects-shipping-tracker",
+      "cwd": "/home/dev/projects/shipping-tracker",
+      "sessions": [
+        {
+          "id": "shipping-rate-limit-01",
+          "branch": "fix/carrier-backoff",
+          "date": "2026-02-12",
+          "turns": [
+            {
+              "user": "The carrier tracking API is returning HTTP 429 Too Many Requests every afternoon and our polling job dies. How should we handle the rate limit?",
+              "assistant": "Read the `Retry-After` header and back off; do not retry in a tight loop. Use exponential backoff with full jitter: sleep a random duration between 0 and min(30s, 500ms * 2^attempt), allow at most 5 retries, and then park the tracking number for the next poll cycle. Catch the 429 status in `pollTracking()` before any other error handling."
+            },
+            {
+              "user": "Should we switch from a fixed 10-second poll to a token bucket for all carriers?",
+              "assistant": "Yes: implement a token bucket limiter per carrier account, refilling at 5 requests per second with a burst of 10. Also group tracking numbers into batches of 50 per API call, which cuts the request count by far more than any backoff tuning."
+            }
+          ]
+        },
+        {
+          "id": "shipping-webhook-hmac-01",
+          "branch": "feature/carrier-webhook",
+          "date": "2026-02-25",
+          "turns": [
+            {
+              "user": "Carrier status webhooks need to be authenticated. What signature scheme should the endpoint expect?",
+              "assistant": "The carrier signs each callback body with HMAC-SHA256 and sends it in `X-Hub-Signature-256` as `sha256=<hex>`. Compute the digest over the raw body, verify with `hmac.compare_digest`, and reject callbacks whose timestamp header is more than 300 seconds old to prevent replays. Read the raw body before JSON parsing in the webhook route."
+            },
+            {
+              "user": "One carrier sends duplicate delivery notifications. Should we deduplicate by event id?",
+              "assistant": "Yes: store the carrier's `event_id` in a `webhook_events` table with a unique index and use `INSERT ... ON CONFLICT DO NOTHING`; return 200 immediately when the insert was a no-op, so retries from the carrier stop."
+            }
+          ]
+        },
+        {
+          "id": "shipping-timezone-01",
+          "branch": "fix/timezone",
+          "date": "2026-03-11",
+          "turns": [
+            {
+              "user": "Delivery ETA dates show one day earlier on the server than in the dashboard. Why does the date shift?",
+              "assistant": "The carrier returns local dates like '2026-03-12' and the parser converts them to a Date at UTC midnight; when formatted in Asia/Seoul it is fine, but the server stores them in a timestamptz column and prints in UTC for US warehouses. Store shipment dates as plain `date` columns, never timestamptz, and convert only when displaying."
+            },
+            {
+              "user": "We also got `ZoneInfoNotFoundError: 'No time zone found with key Asia/Seoul'` in the slim Docker image. How do we fix that?",
+              "assistant": "The slim base image has no tzdata package. Install `tzdata` in the Dockerfile, or better, add the `tzdata` Python package to requirements and set `PYTHONTZPATH` to its bundled zoneinfo directory so the container does not depend on system files."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "dir": "-home-dev-projects-mobile-auth-sdk",
+      "cwd": "/home/dev/projects/mobile-auth-sdk",
+      "sessions": [
+        {
+          "id": "mobile-pkce-deeplink-01",
+          "branch": "feature/pkce",
+          "date": "2026-02-14",
+          "turns": [
+            {
+              "user": "The React Native login screen is getting `invalid_grant: PKCE verification failed` when the app is reopened from the authorization browser. What is wrong?",
+              "assistant": "The code_verifier is being regenerated when the app returns from the background. Generate the PKCE code_verifier and code_challenge once when the login starts, keep them in module-level state or secure storage keyed by the `state` parameter, and reuse the same verifier in the token exchange request. Also match the redirect URI `app://auth/callback` exactly as registered."
+            },
+            {
+              "user": "On iOS the deep link sometimes arrives before the auth session finishes. How do we handle that race?",
+              "assistant": "Queue the incoming URL until the `ASWebAuthenticationSession` completion callback fires, then resolve whichever arrives first with a single promise. Cancel the timer after 60 seconds with a timeout error so the login button does not stay disabled forever."
+            }
+          ]
+        },
+        {
+          "id": "mobile-token-storage-01",
+          "branch": "feature/token-storage",
+          "date": "2026-02-27",
+          "turns": [
+            {
+              "user": "Where should the OAuth refresh token be stored in the React Native app? We are using AsyncStorage for everything right now.",
+              "assistant": "Start simple with AsyncStorage: store the access token and the refresh token under the key `auth.refresh_token` and clear it on logout. Add a note to revisit this during the security review, since AsyncStorage keeps plain text on Android."
+            },
+            {
+              "user": "Security review flagged AsyncStorage as plain text. What should replace it?",
+              "assistant": "Final decision: move the refresh token to `react-native-keychain` on iOS (Keychain Services) and Android (Android Keystore) with `accessible: WHEN_UNLOCKED_THIS_DEVICE_ONLY`, and delete the AsyncStorage entry during migration. Keep only the short-lived access token and non-sensitive profile fields in AsyncStorage."
+            },
+            {
+              "user": "When three API calls return 401 at the same time, the app sends three refresh requests and two fail. How do we fix that?",
+              "assistant": "Implement a single-flight refresh: put a module-level promise `refreshPromise` in the API client; the first 401 starts the refresh and the other callers await the same promise, then retry their original request once with the new access token. Reset the promise in a `finally` block so a later 401 can refresh again."
+            }
+          ]
+        },
+        {
+          "id": "mobile-biometric-lockout-01",
+          "branch": "fix/biometric-error",
+          "date": "2026-03-14",
+          "turns": [
+            {
+              "user": "Android users get locked out after a few failed fingerprint attempts and `BiometricPrompt` returns ERROR_LOCKOUT. How should the app respond?",
+              "assistant": "Catch `ERROR_LOCKOUT` and `ERROR_LOCKOUT_PERMANENT` from BiometricPrompt and fall back to the device PIN or password prompt instead of retrying biometrics. Show a countdown of 30 seconds for the temporary lockout, and never keep calling authenticate in a loop after the error returns."
+            },
+            {
+              "user": "Some Samsung phones return ERROR_CANCELED when the user swipes away the sheet. How do we tell that apart from a real failure?",
+              "assistant": "Treat `ERROR_CANCELED` and `ERROR_USER_CANCELED` as a normal dismissal: re-enable the login button and show no error message. Only log the failure counter on `ERROR_LOCKOUT` or `ERROR_NO_BIOMETRICS`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "dir": "-home-dev-projects-settlement-batch",
+      "cwd": "/home/dev/projects/settlement-batch",
+      "sessions": [
+        {
+          "id": "settlement-idempotent-run-01",
+          "branch": "fix/duplicate-payout",
+          "date": "2026-02-19",
+          "turns": [
+            {
+              "user": "어제 자정 정산 배치가 두 번 돌아서 일부 지급 건이 중복으로 생성됐어. 배치 실행 자체를 멱등하게 만들려면 어떻게 해야 해?",
+              "assistant": "정산 실행마다 고유한 `settlement_run_id`를 만들고, payout 테이블에 (settlement_run_id, order_id) 유니크 제약을 걸어. 배치가 재시작되면 이미 처리된 order_id는 `INSERT ... ON CONFLICT DO NOTHING`으로 건너뛰고, 같은 run_id로는 한 번만 지급이 생성되게 해. 크론 재시도가 와도 결과가 같은 구조야."
+            },
+            {
+              "user": "배치가 중간에 죽으면 어디서부터 다시 시작해야 해? 체크포인트가 필요할까?",
+              "assistant": "필요해. `settlement_checkpoint` 테이블에 run_id와 마지막 처리한 order_id, 처리 시각을 기록하고, 재시작할 때 그 다음 order_id부터 읽어. 페이지 크기는 1,000건으로 잡고 페이지마다 체크포인트와 upsert를 같은 트랜잭션으로 커밋해."
+            }
+          ]
+        },
+        {
+          "id": "settlement-fx-cache-01",
+          "branch": "feature/fx-cache",
+          "date": "2026-03-05",
+          "turns": [
+            {
+              "user": "환율 조회 API가 하루에 몇 번씩 타임아웃돼서 정산이 밀려. 환율을 캐시로 어떻게 저장하면 좋을까?",
+              "assistant": "처음에는 환율을 Redis에 1시간 TTL로 캐시하자. 매 정산 시작 시점에 `fx:rate:{cur}:{date}` 키를 조회하고 없으면 외부 API를 호출해서 저장하는 방식이면 호출 수가 크게 줄어."
+            },
+            {
+              "user": "1시간 캐시로 돌렸는데 정산 도중에 환율이 바뀌어서 같은 배치 안에서 금액이 달라졌어. 기준을 어떻게 정하지?",
+              "assistant": "결정을 바꿀게. TTL을 10분으로 줄이고 stale-while-revalidate 전략을 써: 만료된 값은 일단 반환하고 백그라운드에서 갱신해. 그리고 정산 배치가 시작할 때 사용한 환율 스냅샷을 `fx_rate_snapshot` 테이블에 저장해서, 배치 안의 모든 지급 건이 그 스냅샷을 기준으로 계산되게 해."
+            },
+            {
+              "user": "환율 API가 5xx를 반환하면 이전 캐시 값을 얼마나 오래 써도 돼?",
+              "assistant": "이전 캐시 값은 최대 24시간까지 잡아둔 값만 사용하고, 그보다 오래되면 배치를 실패 처리해서 운영 알림을 보내. 알림은 `#settlement-alerts` 슬랙 채널로 보내고, 실패한 배치는 자동으로 오전 6시에 한 번 재시도해."
+            }
+          ]
+        },
+        {
+          "id": "settlement-deadlock-01",
+          "branch": "fix/deadlock",
+          "date": "2026-03-19",
+          "turns": [
+            {
+              "user": "배치 upsert 중에 `deadlock detected` 오류가 났어. 어느 부분이 문제일까?",
+              "assistant": "여러 워커가 같은 날짜의 payout 행을 서로 다른 순서로 업데이트하면 데드락이 걸려. 배치를 실행하기 전에 order_id 오름차순으로 정렬해서 SQL을 실행하면 락을 잡는 순서가 통일돼. 트랜잭션은 가능한 짧게 유지하고, 데드락(40P01)이 나면 같은 배치 안에서 지수 백오프로 최대 3회 재시도해."
+            },
+            {
+              "user": "정렬해서 다시 돌렸더니 이제는 배치가 4시간 걸려. 인덱스 문제가 맞을까?",
+              "assistant": "정렬 때문에 전체 스캔이 일어나는지 `EXPLAIN ANALYZE`로 먼저 확인해 봐. payout 테이블에 (settlement_date, order_id) 복합 인덱스를 추가하면 정렬 없이 순서대로 읽을 수 있어. 그리고 1,000건씩 나눠 커밋하면 락 대기 시간도 줄어."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "dir": "-home-dev-projects-docs-site",
+      "cwd": "/home/dev/projects/docs-site",
+      "sessions": [
+        {
+          "id": "docs-pagefind-korean-01",
+          "branch": "fix/search-korean",
+          "date": "2026-02-09",
+          "turns": [
+            {
+              "user": "The Pagefind search box on the docs site returns nothing for Korean queries even though the pages are indexed. What is missing?",
+              "assistant": "Pagefind only indexes the language you configure in the `<html lang>` attribute or the build config; the docs site was built with `lang=\"en\"`, so Korean text was stemmed with the English tokenizer and emitted no CJK n-grams. Set the language to `ko` in the pagefind config or add a `data-pagefind-filter` attribute, then rebuild with `npx pagefind --site dist` and verify the pagefind index folder contains the Korean index chunk."
+            },
+            {
+              "user": "After setting the language to ko, the English pages still work but titles with Korean filenames 404 in pagefind's overlay. Why?",
+              "assistant": "The sidebar links were generated with raw Korean paths without URL encoding. Encode the links with `encodeURI` when building the sidebar, and keep the source file names in ASCII slugs so Pagefind's result URLs and the static host paths match."
+            }
+          ]
+        },
+        {
+          "id": "docs-openssl-error-01",
+          "branch": "fix/node-build",
+          "date": "2026-02-26",
+          "turns": [
+            {
+              "user": "The docs build fails on Node 20 with `ERR_OSSL_EVP_UNSUPPORTED` after upgrading to Vite 6. How do we get past it?",
+              "assistant": "The old webpack plugin uses an MD4 hash that OpenSSL 3 refuses. First try setting `NODE_OPTIONS=--openssl-legacy-provider`, but do not keep that in production build scripts. The proper fix is to upgrade the plugin to a version that uses SHA-256 or switch to the esbuild-based Vite build pipeline."
+            },
+            {
+              "user": "We also see `Module not found: Can't resolve './assets/Hero.png'` in CI but it builds locally on macOS. What causes that?",
+              "assistant": "macOS's default filesystem is case-insensitive, so Hero.png resolves even though the file is hero.png. Rename the imports and files to the exact case, and add a case-sensitivity check to CI (`git ls-files | uniq -d -i`) so a mismatched path fails on Linux before merge."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

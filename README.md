@@ -1,0 +1,264 @@
+# lore
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![lore MCP server](https://glama.ai/mcp/servers/hyunjae-labs/lore/badges/score.svg)](https://glama.ai/mcp/servers/hyunjae-labs/lore)
+
+Semantic search across your Claude Code, OpenAI Codex CLI **and** Google Antigravity CLI (`agy`) conversations.
+Find anything you've ever discussed -- across all projects, all sessions, any branch, any agent.
+
+[![lore MCP server](https://glama.ai/mcp/servers/hyunjae-labs/lore/badges/card.svg)](https://glama.ai/mcp/servers/hyunjae-labs/lore)
+
+## Features
+
+- **Hybrid search (vector + keyword)**
+  Combines multilingual embeddings (Granite Embedding 97M R2 by default) with FTS5/BM25 via Reciprocal Rank Fusion. Finds results by meaning *and* exact terms.
+
+- **Multi-agent: Claude Code + Codex CLI + Antigravity CLI**
+  Indexes `~/.claude/projects/` (Claude Code), `~/.codex/sessions/` (OpenAI Codex CLI) and `~/.gemini/antigravity-cli/conversations/` (Google Antigravity CLI, `agy`) in the same DB. Codex sessions are grouped by `cwd` from `session_meta` and surfaced as `codex-<path>` virtual projects; agy conversations are grouped by their workspace folder and surfaced as `agy-<path>` virtual projects. Search them together or filter to one agent.
+
+- **Fully local, zero API keys**
+  Everything runs on your machine. ONNX Runtime for embedding, sqlite-vec for storage. No data leaves your device.
+
+- **Auto-index on session end**
+  A SessionEnd hook automatically indexes all new sessions in the background. No manual triggers needed.
+
+- **Background indexing**
+  Manual index triggers return instantly. Monitor progress while you keep working. Search what's already indexed while the rest catches up.
+
+- **Opt-out by default**
+  All projects are indexed automatically. Exclude the ones you don't want. No registration needed.
+
+- **Conversation-aware chunking**
+  Splits by logical turns (user question + full assistant response chain), not arbitrary token windows. Handles tool-use chains, thinking blocks, and multi-step interactions correctly.
+
+- **100+ languages**
+  Korean, Japanese, Chinese, English, and 90+ more. CJK-aware token estimation for accurate chunking.
+
+## Quick Start
+
+### Add to Claude Code
+
+```bash
+# No install needed — always runs latest version
+claude mcp add -s user lore -- npx getlore
+
+# Or for a single project only
+claude mcp add -s project lore -- npx getlore
+```
+
+### Add to OpenAI Codex CLI
+
+```bash
+# No install needed
+codex mcp add lore -- npx getlore
+```
+
+### Add to Google Antigravity CLI (agy)
+
+```bash
+# No install needed
+agy mcp add lore npx -y getlore
+```
+
+lore indexes agy conversations whichever agent you search from; registering it in agy lets agy search your history too.
+
+<details>
+<summary>Alternative: global install (faster startup, works offline)</summary>
+
+```bash
+npm install -g getlore
+
+# Then register with your tool:
+claude mcp add -s user lore -- getlore   # Claude Code
+codex mcp add lore -- getlore            # Codex CLI
+agy mcp add lore getlore                 # Antigravity CLI
+
+# Manage your install:
+getlore --version   # Check installed version
+getlore update      # Update to latest
+getlore reembed     # Re-embed the index with another model (see Embedding Model)
+```
+
+</details>
+
+### Usage
+
+Once connected, the AI can use lore's tools directly:
+
+```
+You: "What did we discuss about auth refactoring last week?"
+
+Claude: [calls lore search] Found 3 relevant conversations...
+        In your "my-webapp" project on March 15, you decided to...
+```
+
+**First time setup:**
+
+1. **Index** -- `index()` scans all projects automatically, runs in background
+2. **Search** -- ask anything about past conversations
+3. **Exclude** (optional) -- hide noisy projects you don't care about
+
+## Tools
+
+| Tool | Purpose |
+|------|---------|
+| `manage_projects` | Exclude/include projects from indexing (opt-out model) |
+| `index` | Start background indexing. All non-excluded projects. Modes: `incremental` (default), `rebuild`, `cancel` |
+| `status` | Check indexing progress, ETA, skip reasons, DB health |
+| `search` | Semantic + keyword search across conversations |
+| `get_context` | Expand search results with surrounding conversation |
+| `list_sessions` | Browse indexed sessions by project |
+
+## Companion: scribe
+
+lore is the episodic layer: it remembers what happened in past sessions. [scribe](https://github.com/hyunjae-labs/scribe) is the distilled layer: short, editable notes holding the rules and decisions those sessions produced (with a project map and shared notes). The two stay separate on purpose — transcripts are append-only and searched verbatim, while active notes are rewritten and superseded — and connect through one link.
+
+Every `search` result already carries `session_id` and `chunk_id`, so a scribe note can cite the exact conversation it came from:
+
+```yaml
+source: lore://<session_id>/<chunk_id>
+```
+
+`python3 scripts/scribe.py --project <dir> verify` checks those links read-only against the local `~/.lore/lore.db` (or `$LORE_DB`) when it exists, along with project file paths and `http(s)://` URLs. Why the split looks this way, and how scribe's `supersedes` and `verify` work, is in `docs/ARCHITECTURE.md` of the [scribe](https://github.com/hyunjae-labs/scribe) repository.
+
+Check scribe first for the current rule or decision. Search lore only when scribe has no answer (or its matches are ambiguous), when provenance or rationale is needed (for example following a note's `source: lore://<session_id>/<chunk_id>`), or when the user asks about a past conversation or event. When a lore lookup surfaces a durable rule or a changed decision, promote it back into a scribe note, with `supersedes:` if it replaces an older one.
+
+## Why This Exists
+
+Claude Code stores every conversation as a JSONL transcript in `~/.claude/projects/`, OpenAI Codex CLI stores its rollouts in `~/.codex/sessions/YYYY/MM/DD/`, and Google Antigravity CLI keeps one SQLite file per conversation in `~/.gemini/antigravity-cli/conversations/`. After a few weeks, you have hundreds of sessions across dozens of projects, often spread across several agents -- discussions about architecture decisions, debugging sessions, code reviews, and design explorations.
+
+But there's no way to search through them. You can't ask "what approach did we take for the auth middleware?" or "which project had that database migration discussion?"
+
+Existing tools either require cloud APIs, spawn zombie processes, or treat conversations as generic documents. lore is purpose-built for AI coding sessions: it understands turn boundaries, tool-use chains, and thinking blocks, and reads Claude Code and Codex JSONL and Antigravity CLI conversation databases natively. It runs entirely locally with zero dependencies beyond Node.js.
+
+## How It Works
+
+```
+~/.claude/projects/*/*.jsonl   ~/.codex/sessions/**/rollout-*.jsonl   ~/.gemini/antigravity-cli/conversations/*.db
+        \                                  |                                  /
+         \                                 |                                 /
+          Parsers (Claude Code + Codex JSONL, agy conversation DBs; skips noise)
+                              |
+          Turn-pair Chunker (groups by logical conversation turns)
+                              |
+          Transformers.js (granite-embedding-97m-multilingual-r2, 384d)
+                              |
+          sqlite-vec + FTS5 (hybrid vector + keyword storage)
+                              |
+          Reciprocal Rank Fusion (combines both signals for ranking)
+```
+
+Codex sessions are grouped by `cwd` extracted from each file's `session_meta` line and surfaced as `codex-<path>` virtual projects in the index.
+
+Antigravity CLI conversations are read from each `conversations/<id>.db` file (opened read-only; user messages, replies, thinking and one-line tool-call summaries are indexed; subagent conversations are skipped). They are grouped by the workspace folder recorded in `conversation_summaries.db` and surfaced as `agy-<path>` virtual projects. Incremental indexing resumes from the last indexed step.
+
+**Storage:** Single SQLite file at `~/.lore/lore.db` with WAL mode for concurrent reads.
+
+**Config:** Project exclusions and the embedding model are stored in `~/.lore/config.json`.
+
+## Embedding Model
+
+| Preset | Model | Reads | Notes |
+|--------|-------|-------|-------|
+| `granite-97m-r2` (default) | [`philipp-zettl/granite-embedding-97m-multilingual-r2-ONNX`](https://huggingface.co/philipp-zettl/granite-embedding-97m-multilingual-r2-ONNX) | 2048 tokens | fp32, CLS pooling, no prefixes, 384d, embeds one chunk at a time (~0.1 s/chunk on CPU, ~2 GB RAM while indexing) |
+| `e5-small` | [`Xenova/multilingual-e5-small`](https://huggingface.co/Xenova/multilingual-e5-small) | 512 tokens | q8, mean pooling, `query: ` / `passage: ` prefixes, 384d. Used by lore 0.3.x and earlier |
+
+Chunks are up to ~1000 estimated tokens. e5-small only reads the first 512 tokens, so most long chunks were cut off; granite reads the whole chunk. On a real 18.6k-chunk history, granite found the right chunk first 59% of the time vs. 50% for e5-small (top-5: 82% vs. 68%).
+
+**Choosing a model:** set `LORE_EMBED_MODEL=<preset>` or `"embedding_model": "<preset>"` in `~/.lore/config.json` (the env var wins).
+
+**The DB remembers its model.** Each DB records the model that built it (`meta` table). Search and indexing always use that model, so an existing index keeps working after an upgrade: a DB created by lore 0.3.x or earlier is treated as `e5-small`. A new, empty DB uses the configured model. If the configured model differs from the DB's, lore keeps using the DB's model and prints a hint on stderr.
+
+**Switching models requires a re-embed:**
+
+```bash
+getlore reembed                          # re-embed with the configured model
+getlore reembed --model granite-97m-r2   # or name it explicitly
+```
+
+`reembed` re-embeds every stored chunk from the text already in the DB. It does not read JSONL files and does not delete sessions, so history whose transcripts were deleted from disk is kept. It:
+
+1. Backs up the DB to `<db>.bak-reembed-<timestamp>` (SQLite online backup, WAL included).
+2. Builds the new vectors in a staging table, printing progress and ETA. Search keeps working with the old model meanwhile; indexing is locked out.
+3. Swaps the new vectors in and records the new model in one transaction.
+
+If it is interrupted, the old index stays in place; run the same command again and it resumes where it stopped. With granite on CPU, expect roughly 0.1 s per chunk (about 35 minutes for 18k chunks).
+
+<details>
+<summary><strong>Configuration</strong></summary>
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LORE_DIR` | `~/.lore` | Data directory |
+| `LORE_DB` | `~/.lore/lore.db` | Database path |
+| `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Claude Code transcripts location |
+| `CODEX_SESSIONS_DIR` | `~/.codex/sessions` | OpenAI Codex CLI rollouts location |
+| `AGY_DIR` | `~/.gemini/antigravity-cli` | Google Antigravity CLI data directory (contains `conversations/`) |
+| `LORE_EMBED_MODEL` | `granite-97m-r2` | Embedding preset for new DBs and `getlore reembed` (`granite-97m-r2` or `e5-small`) |
+| `LORE_DEVICE` | `auto` | ONNX Runtime device. `auto` uses CUDA only when an NVIDIA driver and the CUDA 12 libraries are found, else CPU. Set `cpu` or `cuda` to force one |
+| `LORE_RECENCY_BOOST` | `0.02` | Maximum relative boost for the newest chunk in RRF ranking (`0` disables the recency boost) |
+| `LORE_RECENCY_HALF_LIFE_DAYS` | `30` | Half-life (days) of the recency decay multiplier |
+
+</details>
+
+<details>
+<summary><strong>Performance</strong></summary>
+
+Measured on Apple Silicon (M-series):
+
+| Metric | Value |
+|--------|-------|
+| Search latency | 20-30ms |
+| Index speed | ~10 sessions/sec |
+| First search (cold model load) | ~5s |
+| DB size | ~0.1MB per 10 sessions |
+| Model size (downloaded once) | ~600MB (granite fp32), ~112MB (e5-small) |
+
+</details>
+
+<details>
+<summary><strong>Troubleshooting</strong></summary>
+
+### "No sessions found"
+
+Run `manage_projects` with action `list` to see available projects. All are indexed by default unless excluded.
+
+### Stale lock file
+
+If indexing was interrupted, the lock file auto-cleans on next run (PID-based detection).
+
+### DB corruption
+
+Restore a `~/.lore/lore.db.bak-reembed-*` backup if you have one, or delete `~/.lore/lore.db` and re-index. Your source data (`~/.claude/projects/`) is never modified, but sessions whose JSONL files no longer exist on disk only live in the DB and are lost if you delete it.
+
+### "Embedding model ... is configured, but this DB was built with ..."
+
+The DB keeps using its own model. Run `getlore reembed` to switch, or set `LORE_EMBED_MODEL` back to the DB's model to silence the hint.
+
+</details>
+
+## Development
+
+```bash
+git clone https://github.com/hyunjae-labs/lore.git
+cd lore
+npm install
+npm run build
+npm test
+```
+
+Retrieval benchmark on a checked-in synthetic corpus (not part of `npm test`): `npm run eval` — see [`evals/retrieval/README.md`](evals/retrieval/README.md).
+
+## Tech Stack
+
+- [Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk) -- stdio transport
+- [@huggingface/transformers](https://huggingface.co/docs/transformers.js) -- granite-embedding-97m-multilingual-r2 (fp32) or multilingual-e5-small (INT8)
+- [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) + [sqlite-vec](https://github.com/asg017/sqlite-vec) -- embedded vector DB
+- [Reciprocal Rank Fusion](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) -- hybrid search ranking
+
+## License
+
+MIT
