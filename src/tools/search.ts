@@ -21,6 +21,8 @@ interface SearchResponse {
   query?: string;
   query_time_ms?: number;
   total_indexed_sessions?: number;
+  mode?: "hybrid" | "fts_fallback";
+  warning?: string;
   result_count?: number;
   results?: FormattedResult[];
 }
@@ -82,12 +84,22 @@ export async function handleSearch(
   // 3. Check if we have any indexed data
   const indexedCount = getIndexedSessionCount(db);
 
-  // 4. Embed the query with the model this DB was built with (and its prefix)
-  const preset = getDbEmbeddingPreset(db);
-  const embedder = await getEmbedder(preset);
-  const embedding = await embedder.embed(preset.queryPrefix + params.query);
+  // 4. Embed the query with the model this DB was built with (and its prefix).
+  //    If the embedder cannot load or fails while embedding, degrade to
+  //    keyword-only (FTS5) search instead of failing the whole query.
+  let embedding: Float32Array | null = null;
+  let warning: string | undefined;
+  try {
+    const preset = getDbEmbeddingPreset(db);
+    const embedder = await getEmbedder(preset);
+    embedding = await embedder.embed(preset.queryPrefix + params.query);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error(`[lore] Embedding failed, falling back to FTS5 keyword search: ${reason}`);
+    warning = "Semantic embedding unavailable; results are from keyword (FTS5) search only.";
+  }
 
-  // 5. Hybrid search (vector + FTS5/BM25 with RRF)
+  // 5. Hybrid search (vector + FTS5/BM25 with RRF), or FTS5-only fallback
   const results = vectorSearch(db, {
     embedding,
     query: params.query,
@@ -109,6 +121,8 @@ export async function handleSearch(
     query: params.query,
     query_time_ms: queryTimeMs,
     total_indexed_sessions: indexedCount,
+    mode: embedding ? "hybrid" : "fts_fallback",
+    ...(warning ? { warning } : {}),
     result_count: formatted.length,
     results: formatted,
   };

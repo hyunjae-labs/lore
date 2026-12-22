@@ -383,5 +383,195 @@ describe("Database", () => {
         expect(typeof results[0].turn_range).toBe("string");
       }
     });
+
+    it("returns a project-filtered match that lies outside the global top limit*5", () => {
+      const decoyProject = upsertProject(db, {
+        dir_name: "filter-decoy-project",
+        path: "/home/user/filter-decoy-project",
+        name: "Filter Decoy Project",
+      });
+      const decoySession = upsertSession(db, {
+        project_id: decoyProject,
+        session_id: "filter-decoy-session",
+        jsonl_path: "/path/to/filter-decoy.jsonl",
+      });
+      // 12 chunks close to the query vector — they fill the global top limit*5 window.
+      for (let i = 0; i < 12; i++) {
+        insertChunkWithVector(db, {
+          session_id: decoySession,
+          chunk_index: i,
+          role: "user",
+          content: `decoy chunk ${i}`,
+          embedding: new Float32Array(384).fill(0.95),
+        });
+      }
+
+      const targetProject = upsertProject(db, {
+        dir_name: "filter-target-project",
+        path: "/home/user/filter-target-project",
+        name: "Filter Target Project",
+      });
+      const targetSession = upsertSession(db, {
+        project_id: targetProject,
+        session_id: "filter-target-session",
+        jsonl_path: "/path/to/filter-target.jsonl",
+      });
+      const targetId = insertChunkWithVector(db, {
+        session_id: targetSession,
+        chunk_index: 0,
+        role: "user",
+        content: "target chunk only in the filtered project",
+        embedding: new Float32Array(384).fill(0.05),
+      });
+
+      const query = new Float32Array(384).fill(0.95);
+      // limit 1 -> global window is the top 5, which contains only decoys.
+      const results = vectorSearch(db, {
+        embedding: query,
+        query: "zzzz-no-fts-match",
+        limit: 1,
+        projectName: "Filter Target Project",
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0].id).toBe(targetId);
+    });
+
+    it("applies session, branch and after filters before candidate truncation", () => {
+      const filterProject = upsertProject(db, {
+        dir_name: "filter-meta-project",
+        path: "/home/user/filter-meta-project",
+        name: "Filter Meta Project",
+      });
+      const decoySession = upsertSession(db, {
+        project_id: filterProject,
+        session_id: "meta-decoy-session",
+        jsonl_path: "/path/to/meta-decoy.jsonl",
+        branch: "main",
+      });
+      for (let i = 0; i < 12; i++) {
+        insertChunkWithVector(db, {
+          session_id: decoySession,
+          chunk_index: i,
+          role: "user",
+          content: `meta decoy ${i}`,
+          embedding: new Float32Array(384).fill(0.95),
+          timestamp: "2024-01-01T00:00:00Z",
+        });
+      }
+
+      const targetSession = upsertSession(db, {
+        project_id: filterProject,
+        session_id: "meta-target-session",
+        jsonl_path: "/path/to/meta-target.jsonl",
+        branch: "feature/target",
+      });
+      const targetId = insertChunkWithVector(db, {
+        session_id: targetSession,
+        chunk_index: 0,
+        role: "user",
+        content: "meta target chunk",
+        embedding: new Float32Array(384).fill(0.05),
+        timestamp: "2024-06-01T00:00:00Z",
+      });
+
+      const query = new Float32Array(384).fill(0.95);
+      const base = { embedding: query, query: "zzzz-no-fts-match", limit: 1 };
+
+      expect(vectorSearch(db, { ...base, sessionId: "meta-target-session" })[0].id).toBe(targetId);
+      expect(vectorSearch(db, { ...base, branch: "feature/target" })[0].id).toBe(targetId);
+      expect(vectorSearch(db, { ...base, after: "2024-05-01" })[0].id).toBe(targetId);
+    });
+
+    it("applies a before filter before candidate truncation", () => {
+      const filterProject = upsertProject(db, {
+        dir_name: "filter-before-project",
+        path: "/home/user/filter-before-project",
+        name: "Filter Before Project",
+      });
+      const decoySession = upsertSession(db, {
+        project_id: filterProject,
+        session_id: "before-decoy-session",
+        jsonl_path: "/path/to/before-decoy.jsonl",
+      });
+      for (let i = 0; i < 12; i++) {
+        insertChunkWithVector(db, {
+          session_id: decoySession,
+          chunk_index: i,
+          role: "user",
+          content: `before decoy ${i}`,
+          embedding: new Float32Array(384).fill(0.97),
+          timestamp: "2024-12-01T00:00:00Z",
+        });
+      }
+
+      const targetSession = upsertSession(db, {
+        project_id: filterProject,
+        session_id: "before-target-session",
+        jsonl_path: "/path/to/before-target.jsonl",
+      });
+      const targetId = insertChunkWithVector(db, {
+        session_id: targetSession,
+        chunk_index: 0,
+        role: "user",
+        content: "before target chunk",
+        embedding: new Float32Array(384).fill(0.92),
+        timestamp: "2024-06-01T00:00:00Z",
+      });
+
+      const results = vectorSearch(db, {
+        embedding: new Float32Array(384).fill(0.95),
+        query: "zzzz-no-fts-match",
+        limit: 1,
+        before: "2024-07-01",
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0].id).toBe(targetId);
+    });
+
+    it("supports FTS-only search (embedding omitted) and drops low-coverage keyword noise", () => {
+      const ftsProject = upsertProject(db, {
+        dir_name: "fts-coverage-project",
+        path: "/home/user/fts-coverage-project",
+        name: "FTS Coverage Project",
+      });
+      const ftsSession = upsertSession(db, {
+        project_id: ftsProject,
+        session_id: "fts-coverage-session",
+        jsonl_path: "/path/to/fts-coverage.jsonl",
+      });
+      const strongId = insertChunkWithVector(db, {
+        session_id: ftsSession,
+        chunk_index: 0,
+        role: "user",
+        content: "retry queue backoff checkpoint",
+        embedding: new Float32Array(384).fill(0.1),
+      });
+      insertChunkWithVector(db, {
+        session_id: ftsSession,
+        chunk_index: 1,
+        role: "user",
+        content: "retry only unrelated words",
+        embedding: new Float32Array(384).fill(0.2),
+      });
+
+      // Matches 3/4 query tokens -> kept.
+      const kept = vectorSearch(db, {
+        query: "retry queue backoff pipeline",
+        limit: 5,
+        recencyBoost: 0,
+      });
+      expect(kept.map((r) => r.id)).toContain(strongId);
+      expect(kept).toHaveLength(1);
+
+      // Matches 1/4 query tokens -> filtered out as keyword noise.
+      const noisy = vectorSearch(db, {
+        query: "retry completely different queryterms",
+        limit: 5,
+        recencyBoost: 0,
+      });
+      expect(noisy).toEqual([]);
+    });
   });
 });

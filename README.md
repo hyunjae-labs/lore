@@ -185,6 +185,8 @@ If it is interrupted, the old index stays in place; run the same command again a
 | `AGY_DIR` | `~/.gemini/antigravity-cli` | Google Antigravity CLI data directory (contains `conversations/`) |
 | `LORE_EMBED_MODEL` | `granite-97m-r2` | Embedding preset for new DBs and `getlore reembed` (`granite-97m-r2` or `e5-small`) |
 | `LORE_DEVICE` | `auto` | ONNX Runtime device. `auto` uses CUDA only when an NVIDIA driver and the CUDA 12 libraries are found, else CPU. Set `cpu` or `cuda` to force one |
+| `LORE_RECENCY_BOOST` | `0.02` | Maximum relative boost for the newest chunk in RRF ranking (`0` disables the recency boost) |
+| `LORE_RECENCY_HALF_LIFE_DAYS` | `30` | Half-life (days) of the recency decay multiplier |
 
 </details>
 
