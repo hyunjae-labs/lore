@@ -110,6 +110,18 @@ Claude: [calls lore search] Found 3 relevant conversations...
 | `get_context` | Expand search results with surrounding conversation |
 | `list_sessions` | Browse indexed sessions by project |
 
+## Companion: scribe
+
+lore is the episodic layer: it remembers what happened in past sessions. [scribe](https://github.com/hyunjae-labs/scribe) is the distilled layer: short, editable notes holding the rules and decisions those sessions produced (with a project map and shared notes). The two stay separate on purpose — transcripts are append-only and searched verbatim, while active notes are rewritten and superseded — and connect through one link.
+
+Every `search` result already carries `session_id` and `chunk_id`, so a scribe note can cite the exact conversation it came from:
+
+```yaml
+source: lore://<session_id>/<chunk_id>
+```
+
+`python3 scripts/scribe.py --project <dir> verify` checks those links read-only against the local `~/.lore/lore.db` (or `$LORE_DB`) when it exists, along with project file paths and `http(s)://` URLs. Why the split looks this way, and how scribe's `supersedes` and `verify` work, is in `docs/ARCHITECTURE.md` of the [scribe](https://github.com/hyunjae-labs/scribe) repository.
+
 ## Why This Exists
 
 Claude Code stores every conversation as a JSONL transcript in `~/.claude/projects/`, OpenAI Codex CLI stores its rollouts in `~/.codex/sessions/YYYY/MM/DD/`, and Google Antigravity CLI keeps one SQLite file per conversation in `~/.gemini/antigravity-cli/conversations/`. After a few weeks, you have hundreds of sessions across dozens of projects, often spread across several agents -- discussions about architecture decisions, debugging sessions, code reviews, and design explorations.
