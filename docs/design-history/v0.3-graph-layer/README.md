@@ -1,5 +1,10 @@
 # lore v0.3 — Graph Layer Design
 
+> **Status: archived — never implemented.** This is a design proposal from
+> April 2026 for a graph layer originally planned for v0.3. It was not
+> implemented, and **none of it is present in the current release (0.5.1)**.
+> It is kept in `docs/design-history/` for reference only.
+
 **Status**: Design complete, awaiting implementation session
 **Date**: 2026-04-16
 **PoC validated**: ✅ (see `poc-results.md`)
@@ -47,7 +52,7 @@ them in as first-class tools.
 ## Repo layout of v0.3 work
 
 ```
-docs/v0.3-graph-layer/
+docs/design-history/v0.3-graph-layer/
 ├── README.md            ← you are here
 ├── design.md            ← full architecture + rationale
 ├── mvp-plan.md          ← day-by-day 1-week implementation
