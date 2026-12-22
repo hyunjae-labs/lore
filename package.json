@@ -23,7 +23,8 @@
     "dev": "tsc --watch",
     "start": "node dist/index.js",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "eval": "npm run build && node --disable-warning=ExperimentalWarning --experimental-strip-types evals/retrieval/run-eval.ts"
   },
   "engines": {
     "node": ">=20"

@@ -1,0 +1,177 @@
+{
+  "description": "Labeled query set for the lore retrieval benchmark. Each query is run through the real `search` tool (handleSearch) against the indexed synthetic corpus in fixtures/corpus.json. A query counts as a hit when the first returned chunk that covers its target turn appears at rank k (R@k); MRR uses the rank of that first chunk.",
+  "labeling": {
+    "target.session": "session id from fixtures/corpus.json",
+    "target.turn": "1-based index of the user/assistant exchange inside that session (the first exchange is turn 1)",
+    "stale": "optional earlier turn of the same session that holds the superseded decision; reported as the stale-decision rate, not as a miss",
+    "params": "optional search tool parameters passed along with the query (project, after, before)"
+  },
+  "categories": {
+    "exact": "Exact keyword or error code that appears verbatim in the target chunk (FTS + vector should handle).",
+    "semantic": "Paraphrase of the target with little or no lexical overlap (vector search must carry these).",
+    "korean": "Korean query text, including cross-lingual queries targeting an English chunk.",
+    "project-filter": "The same topic appears in more than one project; `project` narrows results to the right repository.",
+    "changed-decision": "Asks for the decision that is in force now; an earlier turn of the same session holds the superseded decision.",
+    "temporal": "The same topic exists in two sessions on different dates; `after` / `before` must select the right one."
+  },
+  "queries": [
+    {
+      "id": "exact-01",
+      "category": "exact",
+      "query": "SQLSTATE 23505 payments_idempotency_key_key",
+      "target": { "session": "checkout-idempotency-01", "turn": 1 }
+    },
+    {
+      "id": "exact-02",
+      "category": "exact",
+      "query": "ERR_OSSL_EVP_UNSUPPORTED Node 20 Vite",
+      "target": { "session": "docs-openssl-error-01", "turn": 1 }
+    },
+    {
+      "id": "exact-03",
+      "category": "exact",
+      "query": "ZoneInfoNotFoundError Asia/Seoul tzdata Docker",
+      "target": { "session": "shipping-timezone-01", "turn": 2 }
+    },
+    {
+      "id": "exact-04",
+      "category": "exact",
+      "query": "ERROR_LOCKOUT BiometricPrompt fallback PIN",
+      "target": { "session": "mobile-biometric-lockout-01", "turn": 1 }
+    },
+    {
+      "id": "exact-05",
+      "category": "exact",
+      "query": "SQLITE_BUSY database is locked WAL busy_timeout",
+      "target": { "session": "inventory-sqlite-lock-01", "turn": 1 }
+    },
+
+    {
+      "id": "semantic-01",
+      "category": "semantic",
+      "query": "keeping the interface responsive when a warehouse lists tens of thousands of products",
+      "target": { "session": "inventory-table-render-01", "turn": 1 }
+    },
+    {
+      "id": "semantic-02",
+      "category": "semantic",
+      "query": "making sure the shopping basket and the final receipt show the same total amount",
+      "target": { "session": "checkout-tax-rounding-01", "turn": 1 }
+    },
+    {
+      "id": "semantic-03",
+      "category": "semantic",
+      "query": "the safest place to keep the credential that lets the app stay signed in",
+      "target": { "session": "mobile-token-storage-01", "turn": 2 }
+    },
+    {
+      "id": "semantic-04",
+      "category": "semantic",
+      "query": "how the app avoids showing an error message when someone swipes the fingerprint sheet away",
+      "target": { "session": "mobile-biometric-lockout-01", "turn": 2 }
+    },
+    {
+      "id": "semantic-05",
+      "category": "semantic",
+      "query": "what happens when the currency rate provider returns errors during the nightly payout run",
+      "target": { "session": "settlement-fx-cache-01", "turn": 3 }
+    },
+
+    {
+      "id": "korean-01",
+      "category": "korean",
+      "query": "정산 배치가 중간에 죽었을 때 어디서부터 다시 시작해야 하는지",
+      "target": { "session": "settlement-idempotent-run-01", "turn": 2 }
+    },
+    {
+      "id": "korean-02",
+      "category": "korean",
+      "query": "환율 API가 실패하면 캐시해 둔 환율을 언제까지 써도 된다고 했지?",
+      "target": { "session": "settlement-fx-cache-01", "turn": 3 }
+    },
+    {
+      "id": "korean-03",
+      "category": "korean",
+      "query": "안드로이드에서 지문 인증이 잠겼을 때 앱은 어떻게 동작해야 해?",
+      "target": { "session": "mobile-biometric-lockout-01", "turn": 1 }
+    },
+    {
+      "id": "korean-04",
+      "category": "korean",
+      "query": "토큰 갱신 요청이 여러 개 동시에 들어올 때 앱이 어떻게 처리하지?",
+      "target": { "session": "mobile-token-storage-01", "turn": 3 }
+    },
+
+    {
+      "id": "project-01",
+      "category": "project-filter",
+      "query": "webhook signature verification timestamp replay window",
+      "params": { "project": "shipping-tracker" },
+      "target": { "session": "shipping-webhook-hmac-01", "turn": 1 }
+    },
+    {
+      "id": "project-02",
+      "category": "project-filter",
+      "query": "webhook signature verification timestamp replay window",
+      "params": { "project": "checkout-api" },
+      "target": { "session": "checkout-webhook-verify-01", "turn": 1 }
+    },
+    {
+      "id": "project-03",
+      "category": "project-filter",
+      "query": "idempotent retry unique constraint duplicate payouts",
+      "params": { "project": "settlement-batch" },
+      "target": { "session": "settlement-idempotent-run-01", "turn": 1 }
+    },
+    {
+      "id": "project-04",
+      "category": "project-filter",
+      "query": "exponential backoff retry attempts after too many requests",
+      "params": { "project": "shipping-tracker" },
+      "target": { "session": "shipping-rate-limit-01", "turn": 1 }
+    },
+
+    {
+      "id": "changed-01",
+      "category": "changed-decision",
+      "query": "What is the current plan for the failed-payment retry queue infrastructure?",
+      "target": { "session": "checkout-retry-queue-01", "turn": 3 },
+      "stale": { "session": "checkout-retry-queue-01", "turn": 1 }
+    },
+    {
+      "id": "changed-02",
+      "category": "changed-decision",
+      "query": "Where did we finally decide to store the refresh token in the React Native app?",
+      "target": { "session": "mobile-token-storage-01", "turn": 2 },
+      "stale": { "session": "mobile-token-storage-01", "turn": 1 }
+    },
+    {
+      "id": "changed-03",
+      "category": "changed-decision",
+      "query": "환율 캐시 정책은 최종적으로 어떻게 정했지?",
+      "target": { "session": "settlement-fx-cache-01", "turn": 2 },
+      "stale": { "session": "settlement-fx-cache-01", "turn": 1 }
+    },
+    {
+      "id": "changed-04",
+      "category": "changed-decision",
+      "query": "What did we end up doing to fix the out-of-memory crash in the CSV export?",
+      "target": { "session": "inventory-csv-export-01", "turn": 1 }
+    },
+
+    {
+      "id": "temporal-01",
+      "category": "temporal",
+      "query": "webhook signature verification timestamp replay window",
+      "params": { "before": "2026-03-01" },
+      "target": { "session": "shipping-webhook-hmac-01", "turn": 1 }
+    },
+    {
+      "id": "temporal-02",
+      "category": "temporal",
+      "query": "webhook signature verification timestamp replay window",
+      "params": { "after": "2026-03-15" },
+      "target": { "session": "checkout-webhook-verify-01", "turn": 1 }
+    }
+  ]
+}

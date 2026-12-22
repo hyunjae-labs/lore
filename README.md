@@ -234,6 +234,8 @@ npm run build
 npm test
 ```
 
+Retrieval benchmark on a checked-in synthetic corpus (not part of `npm test`): `npm run eval` — see [`evals/retrieval/README.md`](evals/retrieval/README.md).
+
 ## Tech Stack
 
 - [Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk) -- stdio transport
