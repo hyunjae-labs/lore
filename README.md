@@ -11,6 +11,8 @@ Find anything you've ever discussed -- across all projects, all sessions, any br
 
 [![lore MCP server](https://glama.ai/mcp/servers/hyunjae-labs/lore/badges/card.svg)](https://glama.ai/mcp/servers/hyunjae-labs/lore)
 
+![Conversations of three tools are indexed and searched on your computer, and Claude answers from them](docs/how-en.png)
+
 ## Features
 
 - **Hybrid search (vector + keyword)**
