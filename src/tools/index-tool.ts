@@ -1,5 +1,5 @@
-import { openSync, closeSync, readSync, unlinkSync, readFileSync, writeFileSync, statSync, readdirSync } from "node:fs";
-import { join, basename } from "node:path";
+import { openSync, closeSync, readSync, unlinkSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { CONFIG } from "../config.js";
 import {
@@ -8,18 +8,19 @@ import {
   insertChunkWithVector,
   updateSessionMetadata,
   deleteSessionChunks,
-  deleteProjectData,
 } from "../db/queries.js";
 import type { SessionRow } from "../db/queries.js";
 import { parseLine, parseCodexLine } from "../indexer/parser.js";
+import type { ParsedRecord } from "../indexer/parser.js";
 import { groupIntoLogicalTurns, chunkTurns } from "../indexer/chunker.js";
 import { getEmbedder } from "../embedder/index.js";
+import type { Embedder } from "../embedder/index.js";
 import { getDbEmbeddingPreset } from "../db/meta.js";
 import { scanProjects, scanSessions, needsReindex, scanCodexProjectsAndSessions } from "../indexer/scanner.js";
 import type { SessionInfo } from "../indexer/scanner.js";
 import { scanAgyProjectsAndSessions, readAgyConversation, agyStepCount } from "../indexer/agy.js";
 
-import { loadUserConfig, saveUserConfig } from "../config.js";
+import { loadUserConfig } from "../config.js";
 import { pathToDirName } from "../utils/path.js";
 import { toolResult } from "./helpers.js";
 
@@ -125,65 +126,38 @@ process.on("exit", () => releaseLock(CONFIG.loreDir));
 process.on("SIGINT", () => { releaseLock(CONFIG.loreDir); process.exit(130); });
 process.on("SIGTERM", () => { releaseLock(CONFIG.loreDir); process.exit(143); });
 
-// ── Orphan pruning ───────────────────────────────────────────────────────────
-
-/**
- * Remove DB sessions whose JSONL files no longer exist on disk.
- * For each project: readdir -> compare with DB -> delete orphans.
- * If directory is gone, all sessions for that project are orphans.
- */
-function pruneOrphanSessions(
-  db: Database.Database,
-  projectsToIndex: Array<{ dirName: string; dirPath: string; name: string }>
-): number {
-  let pruned = 0;
-
-  const selectProject = db.prepare("SELECT id FROM projects WHERE dir_name = ?");
-  const selectSessions = db.prepare("SELECT id, session_id FROM sessions WHERE project_id = ?");
-  const deleteSession = db.prepare("DELETE FROM sessions WHERE id = ?");
-
-  for (const project of projectsToIndex) {
-    // Codex and agy virtual projects have no real directory — skip orphan check
-    if (project.dirName.startsWith("codex-") || project.dirName.startsWith("agy-")) continue;
-
-    const projectRow = selectProject.get(project.dirName) as { id: number } | undefined;
-    if (!projectRow) continue;
-
-    const dbSessions = selectSessions.all(projectRow.id) as Array<{ id: number; session_id: string }>;
-    if (dbSessions.length === 0) continue;
-
-    let diskFiles: Set<string>;
-    try {
-      const files = readdirSync(project.dirPath)
-        .filter((name) => name.endsWith(".jsonl") && !name.startsWith("."));
-      diskFiles = new Set(files.map((f) => basename(f, ".jsonl")));
-    } catch {
-      diskFiles = new Set();
-    }
-
-    for (const dbSession of dbSessions) {
-      if (!diskFiles.has(dbSession.session_id)) {
-        deleteSessionChunks(db, dbSession.id);
-        deleteSession.run(dbSession.id);
-        pruned++;
-      }
-    }
-  }
-
-  return pruned;
-}
-
 // ── JSONL reading ────────────────────────────────────────────────────────────
 
-function readJsonlFromOffset(filePath: string, offset: number): string[] {
+const READ_SIZE = 16 * 1024 * 1024;
+
+/**
+ * Parse the complete lines of a transcript from `offset` on. `nextOffset` is where
+ * the last of them ends: a line that is still being written has no newline yet and
+ * is left for the next run. Reads piece by piece, because a transcript can be
+ * larger than the longest string Node can hold (512 MB).
+ */
+function readJsonl(
+  filePath: string,
+  offset: number,
+  parse: (line: string) => ParsedRecord | null,
+): { records: ParsedRecord[]; nextOffset: number } {
+  const records: ParsedRecord[] = [];
+  const buffer = Buffer.allocUnsafe(READ_SIZE);
+  let unfinished = Buffer.alloc(0); // what follows the last newline so far
   const fd = openSync(filePath, "r");
   try {
-    const fileSize = statSync(filePath).size;
-    if (offset >= fileSize) return [];
-    const length = fileSize - offset;
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, offset);
-    return buffer.toString("utf-8").split("\n").filter(Boolean);
+    for (;;) {
+      const length = readSync(fd, buffer, 0, READ_SIZE, offset + unfinished.length);
+      if (length === 0) return { records, nextOffset: offset };
+      const data = Buffer.concat([unfinished, buffer.subarray(0, length)]);
+      const end = data.lastIndexOf("\n") + 1;
+      for (const line of data.toString("utf-8", 0, end).split("\n")) {
+        const record = line ? parse(line) : null;
+        if (record) records.push(record);
+      }
+      offset += end;
+      unfinished = data.subarray(end);
+    }
   } finally {
     closeSync(fd);
   }
@@ -267,23 +241,6 @@ export async function handleIndex(
     projectsToIndex = allProjects.filter((p) => !excludedSet.has(p.dirName));
   }
 
-  // Prune excluded_projects entries for Claude Code projects whose directories
-  // no longer exist. Codex/agy exclusions are always kept: their virtual
-  // projects only appear while sessions are found (and a scan can come back
-  // empty when agy's summaries DB is briefly unreadable).
-  const isVirtual = (d: string) => d.startsWith("codex-") || d.startsWith("agy-");
-  const allDirNames = new Set(allProjects.map((p) => p.dirName));
-  const staleExclusions = userConfig.excluded_projects.filter((d) => !allDirNames.has(d) && !isVirtual(d));
-  if (staleExclusions.length > 0) {
-    db.transaction(() => {
-      for (const dirName of staleExclusions) {
-        deleteProjectData(db, dirName);
-      }
-    })();
-    userConfig.excluded_projects = userConfig.excluded_projects.filter((d) => allDirNames.has(d) || isVirtual(d));
-    saveUserConfig(userConfig);
-  }
-
   let totalSessions = 0;
   const projectSessions: Array<{ project: typeof allProjects[0]; sessions: ReturnType<typeof scanSessions> }> = [];
   for (const project of projectsToIndex) {
@@ -343,24 +300,167 @@ export async function handleIndex(
   });
 }
 
-// ── Skip helper ──────────────────────────────────────────────────────────────
+// ── Indexing one conversation ────────────────────────────────────────────────
 
-function skipSession(
+/**
+ * Bring one conversation up to date with its transcript.
+ *
+ * All of it is written in one transaction at the end. A run that fails or is
+ * killed before that leaves the conversation as it was, and the next run tries it
+ * again. Stored content only goes when newly read content takes its place.
+ */
+async function indexSession(
   db: Database.Database,
-  sessionDbId: number,
+  embedder: Embedder,
+  projectId: number,
   sessionInfo: SessionInfo,
-  reason: keyof SkipReasons,
-  skipReasons: SkipReasons,
-  indexedOffset: number = sessionInfo.size,
-): void {
-  skipReasons[reason]++;
-  updateSessionMetadata(db, {
-    session_id: sessionDbId,
+  rebuild: boolean,
+): Promise<void> {
+  // Runs of 0.5.3 and earlier that stopped midway left rows without indexed_at:
+  // those conversations count as new.
+  const existing = db
+    .prepare("SELECT * FROM sessions WHERE session_id = ? AND indexed_at IS NOT NULL")
+    .get(sessionInfo.sessionId) as SessionRow | undefined;
+  const existingOffset = existing?.indexed_offset ?? 0;
+
+  let strategy = rebuild
+    ? "rebuild"
+    : needsReindex(sessionInfo, existing?.jsonl_size ?? null, existing?.jsonl_mtime ?? null, existingOffset);
+
+  if (strategy === "skip") {
+    progress.sessionsSkipped++;
+    return;
+  }
+
+  // agy conversations are SQLite files: the offset is a step index, not a byte
+  // offset, and size/mtime also change when the file is only opened (WAL).
+  // Compare step counts: unchanged → just record the new size/mtime; fewer
+  // steps than indexed (e.g. `agy conversations compact`) → index again.
+  const isAgy = sessionInfo.format === "agy";
+  if (isAgy && strategy === "append" && existing) {
+    const steps = agyStepCount(sessionInfo.jsonlPath);
+    if (steps !== null && steps === existingOffset) {
+      updateSessionMetadata(db, {
+        session_id: existing.id,
+        indexed_offset: existingOffset,
+        indexed_at: existing.indexed_at ?? new Date().toISOString(),
+        jsonl_size: sessionInfo.size,
+        jsonl_mtime: sessionInfo.mtime,
+      });
+      progress.sessionsSkipped++;
+      return;
+    }
+    if (steps !== null && steps < existingOffset) strategy = "rebuild";
+  }
+
+  // The row to append to; undefined when the whole transcript is read
+  const appendTo = strategy === "append" ? existing : undefined;
+  const readOffset = appendTo ? existingOffset : 0;
+
+  let records: ParsedRecord[];
+  let nextOffset: number;
+  try {
+    ({ records, nextOffset } = isAgy
+      ? readAgyConversation(sessionInfo.jsonlPath, readOffset)
+      : readJsonl(sessionInfo.jsonlPath, readOffset, sessionInfo.format === "codex" ? parseCodexLine : parseLine));
+  } catch {
+    progress.sessionsSkipped++;
+    progress.skipReasons.read_error++;
+    return;
+  }
+
+  // Extract metadata
+  let intent: string | null = null;
+  let branch: string | null = null;
+  let model: string | null = null;
+  let startedAt: string | null = null;
+  let endedAt: string | null = null;
+
+  for (const record of records) {
+    if (record.timestamp) {
+      if (!startedAt) startedAt = record.timestamp;
+      endedAt = record.timestamp;
+    }
+    if (intent === null && record.type === "user" && !record.isToolResult && record.text) {
+      intent = record.text.slice(0, 200);
+    }
+    if (branch === null && record.gitBranch) branch = record.gitBranch;
+    if (model === null && record.model) model = record.model;
+  }
+
+  const { preset } = embedder;
+  const turns = groupIntoLogicalTurns(records);
+  const chunks = chunkTurns(turns, Math.min(CONFIG.maxChunkTokens, preset.chunkTokens), CONFIG.shortTurnThreshold);
+
+  progress.currentSessionChunks = 0;
+  progress.currentSessionTotal = chunks.length;
+  const embeddings = await embedder.embedBatch(chunks.map((chunk) => preset.passagePrefix + chunk.content), (done) => {
+    progress.currentSessionChunks = done;
+  });
+
+  const position = {
+    indexed_offset: nextOffset,
     indexed_at: new Date().toISOString(),
-    indexed_offset: indexedOffset,
     jsonl_size: sessionInfo.size,
     jsonl_mtime: sessionInfo.mtime,
-  });
+  };
+  db.transaction(() => {
+    const sessionDbId = upsertSession(db, {
+      project_id: projectId,
+      session_id: sessionInfo.sessionId,
+      jsonl_path: sessionInfo.jsonlPath,
+      turn_count: existing?.turn_count, // upsert would reset it
+    });
+
+    // Nothing to store (e.g. only tool results): remember how far we read. Going
+    // back without new content would store the same messages twice later.
+    if (chunks.length === 0) {
+      if (nextOffset >= existingOffset) updateSessionMetadata(db, { session_id: sessionDbId, ...position });
+      return;
+    }
+
+    if (!appendTo) deleteSessionChunks(db, sessionDbId);
+    const { firstIndex } = db
+      .prepare("SELECT COALESCE(MAX(chunk_index) + 1, 0) AS firstIndex FROM chunks WHERE session_id = ?")
+      .get(sessionDbId) as { firstIndex: number };
+    chunks.forEach((chunk, i) => {
+      insertChunkWithVector(db, {
+        session_id: sessionDbId,
+        chunk_index: firstIndex + i,
+        role: chunk.role,
+        content: chunk.content,
+        timestamp: chunk.timestamp || null,
+        turn_start: chunk.turnStart,
+        turn_end: chunk.turnEnd,
+        token_count: chunk.tokenCount,
+        embedding: embeddings[i],
+      });
+    });
+
+    updateSessionMetadata(db, {
+      session_id: sessionDbId,
+      ...position,
+      // An appended segment that starts with assistant text continues the
+      // last indexed turn rather than starting a new one.
+      turn_count: (appendTo?.turn_count ?? 0) + turns.length - (appendTo && records[0]?.type === "assistant" ? 1 : 0),
+      // On append keep the session's original start and opening request
+      started_at: appendTo?.started_at ?? startedAt,
+      ended_at: endedAt,
+      branch,
+      model,
+      intent: appendTo?.intent ?? intent,
+    });
+  })();
+
+  if (chunks.length > 0) {
+    progress.sessionsIndexed++;
+    progress.chunksCreated += chunks.length;
+  } else {
+    progress.sessionsSkipped++;
+    progress.skipReasons[
+      nextOffset === readOffset ? "empty_file" : records.length === 0 ? "no_parseable_content" : "no_chunks_after_processing"
+    ]++;
+  }
 }
 
 // ── Background indexing ──────────────────────────────────────────────────────
@@ -376,31 +476,15 @@ async function runIndexInBackground(
     // goes through `getlore reembed`.
     const preset = getDbEmbeddingPreset(db);
     const embedder = await getEmbedder(preset);
-    const chunkTokens = Math.min(CONFIG.maxChunkTokens, preset.chunkTokens);
-
-    // Prune sessions whose JSONL files no longer exist on disk
-    const projectInfos = projectSessions.map(({ project }) => project);
-    pruneOrphanSessions(db, projectInfos);
 
     for (const { project, sessions } of projectSessions) {
       progress.currentProject = project.name;
 
-      let projectId = upsertProject(db, {
+      const projectId = upsertProject(db, {
         dir_name: project.dirName,
         path: project.dirPath,
         name: project.name,
       });
-
-      if (params.mode === "rebuild") {
-        // Delete all sessions and chunks for this project before re-indexing from disk
-        deleteProjectData(db, project.dirName);
-        // Re-create project row since deleteProjectData removes it
-        projectId = upsertProject(db, {
-          dir_name: project.dirName,
-          path: project.dirPath,
-          name: project.name,
-        });
-      }
 
       for (const sessionInfo of sessions) {
         // Check for cancellation between sessions
@@ -411,198 +495,13 @@ async function runIndexInBackground(
         }
         progress.sessionsScanned++;
 
-        const existingSession = db
-          .prepare("SELECT * FROM sessions WHERE session_id = ?")
-          .get(sessionInfo.sessionId) as SessionRow | undefined;
-
-        const existingSize = existingSession?.jsonl_size ?? null;
-        const existingMtime = existingSession?.jsonl_mtime ?? null;
-        const existingOffset = existingSession?.indexed_offset ?? 0;
-
-        let reindexStrategy = needsReindex(
-          sessionInfo,
-          existingSize,
-          existingMtime,
-          existingOffset
-        );
-
-        if (params.mode === "rebuild") {
-          reindexStrategy = "rebuild";
-        }
-
-        if (reindexStrategy === "skip") {
+        try {
+          await indexSession(db, embedder, projectId, sessionInfo, params.mode === "rebuild");
+        } catch (err) {
+          // One conversation that fails must not keep the others out of the index
           progress.sessionsSkipped++;
-          continue;
+          progress.error = `${sessionInfo.sessionId}: ${err instanceof Error ? err.message : err}`;
         }
-
-        const isCodex = sessionInfo.format === "codex";
-        const isAgy = sessionInfo.format === "agy";
-
-        // agy conversations are SQLite files: the offset is a step index, not a byte
-        // offset, and size/mtime also change when the file is only opened (WAL).
-        // Compare step counts: unchanged → just record the new size/mtime; fewer
-        // steps than indexed (e.g. `agy conversations compact`) → index again.
-        if (isAgy && reindexStrategy === "append" && existingSession) {
-          const steps = agyStepCount(sessionInfo.jsonlPath);
-          if (steps !== null && steps === existingOffset) {
-            updateSessionMetadata(db, {
-              session_id: existingSession.id,
-              indexed_offset: existingOffset,
-              indexed_at: existingSession.indexed_at ?? new Date().toISOString(),
-              jsonl_size: sessionInfo.size,
-              jsonl_mtime: sessionInfo.mtime,
-            });
-            progress.sessionsSkipped++;
-            continue;
-          }
-          if (steps !== null && steps < existingOffset) reindexStrategy = "rebuild";
-        }
-
-        const sessionDbId = upsertSession(db, {
-          project_id: projectId,
-          session_id: sessionInfo.sessionId,
-          jsonl_path: sessionInfo.jsonlPath,
-          jsonl_size: sessionInfo.size,
-          jsonl_mtime: sessionInfo.mtime,
-          // Keep the turn count of an appended session (upsert would reset it)
-          turn_count: reindexStrategy === "append" ? existingSession?.turn_count : undefined,
-        });
-
-        let readOffset = existingOffset;
-        if (reindexStrategy === "rebuild") {
-          deleteSessionChunks(db, sessionDbId);
-          readOffset = 0;
-        }
-
-        let records: NonNullable<ReturnType<typeof parseLine>>[];
-        let newOffset: number;
-        if (isAgy) {
-          try {
-            const read = readAgyConversation(sessionInfo.jsonlPath, readOffset);
-            records = read.records;
-            newOffset = read.nextOffset;
-          } catch {
-            progress.sessionsSkipped++;
-            progress.skipReasons.read_error++;
-            // Keep the old offset and forget the size so the next run retries it.
-            db.prepare("UPDATE sessions SET jsonl_size = -1 WHERE id = ?").run(sessionDbId);
-            continue;
-          }
-          if (records.length === 0) {
-            progress.sessionsSkipped++;
-            skipSession(db, sessionDbId, sessionInfo, "no_parseable_content", progress.skipReasons, newOffset);
-            continue;
-          }
-        } else {
-          let lines: string[];
-          try {
-            lines = readJsonlFromOffset(sessionInfo.jsonlPath, readOffset);
-          } catch {
-            progress.sessionsSkipped++;
-            skipSession(db, sessionDbId, sessionInfo, "read_error", progress.skipReasons);
-            continue;
-          }
-
-          if (lines.length === 0) {
-            progress.sessionsSkipped++;
-            skipSession(db, sessionDbId, sessionInfo, "empty_file", progress.skipReasons);
-            continue;
-          }
-
-          records = lines
-            .map((line) => isCodex ? parseCodexLine(line) : parseLine(line))
-            .filter((r) => r !== null);
-
-          if (records.length === 0) {
-            progress.sessionsSkipped++;
-            skipSession(db, sessionDbId, sessionInfo, "no_parseable_content", progress.skipReasons);
-            continue;
-          }
-          newOffset = statSync(sessionInfo.jsonlPath).size;
-        }
-
-        // Extract metadata
-        let intent: string | null = null;
-        let branch: string | null = null;
-        let model: string | null = null;
-        let startedAt: string | null = null;
-        let endedAt: string | null = null;
-
-        for (const record of records) {
-          if (record.timestamp) {
-            if (!startedAt) startedAt = record.timestamp;
-            endedAt = record.timestamp;
-          }
-          if (intent === null && record.type === "user" && !record.isToolResult && record.text) {
-            intent = record.text.slice(0, 200);
-          }
-          if (branch === null && record.gitBranch) branch = record.gitBranch;
-          if (model === null && record.model) model = record.model;
-        }
-
-        const turns = groupIntoLogicalTurns(records);
-        const chunks = chunkTurns(turns, chunkTokens, CONFIG.shortTurnThreshold);
-
-        if (chunks.length === 0) {
-          progress.sessionsSkipped++;
-          skipSession(db, sessionDbId, sessionInfo, "no_chunks_after_processing", progress.skipReasons, isAgy ? newOffset : sessionInfo.size);
-          continue;
-        }
-
-        const textsToEmbed = chunks.map((chunk) => preset.passagePrefix + chunk.content);
-        progress.currentSessionChunks = 0;
-        progress.currentSessionTotal = chunks.length;
-        const embeddings = await embedder.embedBatch(textsToEmbed, (done) => {
-          progress.currentSessionChunks = done;
-        });
-
-        let chunkIndexOffset = 0;
-        if (reindexStrategy === "append" && existingSession) {
-          const maxChunkRow = db
-            .prepare("SELECT MAX(chunk_index) as max_idx FROM chunks WHERE session_id = ?")
-            .get(sessionDbId) as { max_idx: number | null };
-          chunkIndexOffset = (maxChunkRow.max_idx ?? -1) + 1;
-        }
-
-        const insertAllChunks = db.transaction(() => {
-          for (let i = 0; i < chunks.length; i++) {
-            insertChunkWithVector(db, {
-              session_id: sessionDbId,
-              chunk_index: chunkIndexOffset + i,
-              role: chunks[i].role,
-              content: chunks[i].content,
-              timestamp: chunks[i].timestamp || null,
-              turn_start: chunks[i].turnStart,
-              turn_end: chunks[i].turnEnd,
-              token_count: chunks[i].tokenCount,
-              embedding: embeddings[i],
-            });
-            progress.chunksCreated++;
-          }
-        });
-        insertAllChunks();
-
-        const isAppend = reindexStrategy === "append" && existingSession !== undefined;
-        updateSessionMetadata(db, {
-          session_id: sessionDbId,
-          indexed_offset: newOffset,
-          indexed_at: new Date().toISOString(),
-          // An appended segment that starts with assistant text continues the
-          // last indexed turn rather than starting a new one.
-          turn_count: isAppend
-            ? (existingSession!.turn_count ?? 0) + turns.length - (records[0]?.type === "assistant" ? 1 : 0)
-            : turns.length,
-          // On append keep the session's original start and opening request
-          started_at: isAppend ? (existingSession!.started_at ?? startedAt) : startedAt,
-          ended_at: endedAt,
-          branch,
-          model,
-          intent: isAppend ? (existingSession!.intent ?? intent) : intent,
-          jsonl_size: sessionInfo.size,
-          jsonl_mtime: sessionInfo.mtime,
-        });
-
-        progress.sessionsIndexed++;
       }
     }
   } finally {

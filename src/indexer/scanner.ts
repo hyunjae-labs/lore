@@ -81,6 +81,9 @@ export function needsReindex(
     return "append";
   }
 
+  // Not read to the end (agy offsets count steps, not bytes)
+  if (session.format !== "agy" && existingOffset < existingSize) return "append";
+
   return "skip";
 }
 

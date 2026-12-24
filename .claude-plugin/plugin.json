@@ -1,6 +1,6 @@
 {
   "name": "lore",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Semantic search skill + MCP server for Claude Code conversation history",
   "author": {
     "name": "hyunjae-labs",

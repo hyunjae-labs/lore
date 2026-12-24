@@ -77,6 +77,7 @@ if (args[0] === "index") {
     await waitForIndexComplete(Number.POSITIVE_INFINITY);
     const final = getIndexProgress();
     console.error(`lore: done — ${final.sessionsIndexed} indexed, ${final.sessionsSkipped} skipped, ${final.chunksCreated} chunks`);
+    if (final.error) console.error(`lore: ${final.error}`);
   }
 
   closeDb();

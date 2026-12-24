@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.4] - 2026-12-24
+
+### Fixed
+- **Old conversations disappeared from the index.** Every index run deleted conversations whose transcript was no longer on disk, and Claude Code deletes transcripts after 30 days by default. Conversations now stay until you exclude their project, as the README always said.
+- **`rebuild` could lose conversations.** It deleted a whole project before reading it again, including conversations whose transcript was gone or could not be read. It now replaces one conversation at a time, after reading it.
+- **An interrupted conversation was never finished.** Its new size was recorded before its content, so the next run took it for done. Both are now written in one transaction. The next run finishes Claude Code and Codex conversations that earlier versions left like that.
+- **Messages written while their transcript was being read could be skipped.**
+- **A transcript that could not be read was never tried again**, and more than 512 MB of new content could not be read at all.
+- **One failing conversation stopped the whole run.** The others are now indexed, and `getlore index` prints the error.
+- **An excluded project was indexed again** when its folder had disappeared and come back, or when it was excluded while another process was indexing. `exclude` is now refused while any process is indexing. Used again, it also deletes what was indexed on request after the exclusion.
+
+### Changed
+- `manage_projects` can also exclude projects that are only in the index. `list` says how many there are, and its counts include indexed conversations whose transcript is gone.
+- Deleting a transcript no longer removes the conversation from lore. Exclude the project to remove its conversations.
+
+To fill gaps that earlier versions left, run `index` with mode `rebuild` once.
+
 ## [0.5.3] - 2026-12-22
 
 ### Fixed

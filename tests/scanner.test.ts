@@ -174,14 +174,22 @@ describe("needsReindex", () => {
   it('returns "skip" when size and mtime are unchanged', () => {
     const now = Date.now();
     const session = makeSession(1000, now);
-    expect(needsReindex(session, 1000, now, 500)).toBe("skip");
+    expect(needsReindex(session, 1000, now, 1000)).toBe("skip");
   });
 
   it('returns "skip" when mtime differs by less than 1000ms', () => {
     const base = Date.now();
     const session = makeSession(1000, base);
     // mtime differs by 500ms — within tolerance
-    expect(needsReindex(session, 1000, base - 500, 500)).toBe("skip");
+    expect(needsReindex(session, 1000, base - 500, 1000)).toBe("skip");
+  });
+
+  it('returns "append" when an unchanged file was not read to the end', () => {
+    const now = Date.now();
+    const session = makeSession(1000, now);
+    expect(needsReindex(session, 1000, now, 500)).toBe("append");
+    // agy offsets count steps, so they say nothing about the size
+    expect(needsReindex({ ...session, format: "agy" }, 1000, now, 500)).toBe("skip");
   });
 });
 

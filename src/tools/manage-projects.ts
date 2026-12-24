@@ -3,7 +3,7 @@ import { loadUserConfig, saveUserConfig, CONFIG } from "../config.js";
 import { scanProjects, scanSessions, scanCodexProjectsAndSessions } from "../indexer/scanner.js";
 import { deleteProjectData } from "../db/queries.js";
 import { scanAgyProjectsAndSessions } from "../indexer/agy.js";
-import { getIndexProgress } from "./index-tool.js";
+import { acquireLock, releaseLock } from "./index-tool.js";
 import { toolResult, toolError } from "./helpers.js";
 import { pathToDirName } from "../utils/path.js";
 
@@ -12,7 +12,37 @@ import { pathToDirName } from "../utils/path.js";
 interface ProjectInfo {
   dirName: string;
   name: string;
-  [key: string]: any;
+  onDisk: boolean;
+  sessionIds: Set<string>;
+}
+
+/**
+ * Every project lore knows, so that all of them can be excluded and included: on
+ * disk (Claude Code projects, Codex and agy virtual projects), only in the index
+ * because the transcripts are gone, or only in the list of exclusions.
+ */
+function knownProjects(db: Database.Database, excludedProjects: string[]): ProjectInfo[] {
+  const known = new Map<string, ProjectInfo>();
+  const add = (dirName: string, name: string, onDisk: boolean, sessionIds: string[]) => {
+    const project = known.get(dirName) ?? { dirName, name, onDisk, sessionIds: new Set() };
+    for (const id of sessionIds) project.sessionIds.add(id);
+    known.set(dirName, project);
+  };
+
+  const onDisk = [
+    ...scanProjects(CONFIG.claudeProjectsDir).map((project) => ({ project, sessions: scanSessions(project.dirPath) })),
+    ...scanCodexProjectsAndSessions(CONFIG.codexSessionsDir),
+    ...scanAgyProjectsAndSessions(CONFIG.agyDir),
+  ];
+  for (const { project, sessions } of onDisk) add(project.dirName, project.name, true, sessions.map((s) => s.sessionId));
+
+  const indexed = db
+    .prepare("SELECT p.dir_name, p.name, s.session_id FROM projects p JOIN sessions s ON s.project_id = p.id")
+    .all() as Array<{ dir_name: string; name: string; session_id: string }>;
+  for (const row of indexed) add(row.dir_name, row.name, false, [row.session_id]);
+
+  for (const dirName of excludedProjects) add(dirName, dirName, false, []);
+  return [...known.values()];
 }
 
 function resolveProjectsByPath(
@@ -53,48 +83,19 @@ export async function handleManageProjects(
   params: ManageProjectsParams
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const config = loadUserConfig();
-  const projectsBaseDir = CONFIG.claudeProjectsDir;
-  const allProjects = scanProjects(projectsBaseDir);
-  // Claude Code projects plus Codex and agy virtual projects, so all of them
-  // can be excluded and included again.
-  const codexProjectSessions = scanCodexProjectsAndSessions(CONFIG.codexSessionsDir);
-  const agyProjectSessions = scanAgyProjectsAndSessions(CONFIG.agyDir);
-  const allKnownProjects = [
-    ...allProjects,
-    ...codexProjectSessions.map(({ project }) => project),
-    ...agyProjectSessions.map(({ project }) => project),
-  ];
+  const allProjects = knownProjects(db, config.excluded_projects);
   const excludedSet = new Set(config.excluded_projects);
 
   if (params.action === "list") {
-    const claudeList = allProjects.map((p) => {
-      const sessions = scanSessions(p.dirPath);
-      const isExcluded = excludedSet.has(p.dirName);
-      return {
-        dir_name: p.dirName,
-        name: p.name,
-        session_count: sessions.length,
-        excluded: isExcluded,
-      };
-    });
-
-    // Include Codex virtual projects in the list
-    const codexList = codexProjectSessions.map(({ project, sessions }) => ({
-      dir_name: project.dirName,
-      name: project.name,
-      session_count: sessions.length,
-      excluded: excludedSet.has(project.dirName),
+    // Projects that are only in the index can be many: count them, list the others
+    const listed = allProjects.filter((p) => p.onDisk || excludedSet.has(p.dirName));
+    const onlyInIndex = allProjects.length - listed.length;
+    const projectList = listed.map((p) => ({
+      dir_name: p.dirName,
+      name: p.name,
+      session_count: p.sessionIds.size,
+      excluded: excludedSet.has(p.dirName),
     }));
-
-    // Include agy (Google Antigravity CLI) virtual projects in the list
-    const agyList = agyProjectSessions.map(({ project, sessions }) => ({
-      dir_name: project.dirName,
-      name: project.name,
-      session_count: sessions.length,
-      excluded: excludedSet.has(project.dirName),
-    }));
-
-    const projectList = [...claudeList, ...codexList, ...agyList];
 
     projectList.sort((a, b) => {
       if (a.excluded !== b.excluded) return a.excluded ? 1 : -1;
@@ -108,8 +109,11 @@ export async function handleManageProjects(
       total_projects: visible.length,
       excluded_count: visible.filter((p) => p.excluded).length,
       hidden_empty: hidden > 0 ? `${hidden} projects with 0 sessions hidden` : undefined,
+      only_in_index: onlyInIndex > 0
+        ? `${onlyInIndex} more projects whose transcripts are gone but still searchable. See list_sessions; they can be excluded too`
+        : undefined,
       projects: visible,
-      hint: "Use 'exclude' to stop indexing a project, 'include' to re-enable it. The 'excluded' boolean indicates current state.",
+      hint: "Use 'exclude' to stop indexing a project and delete its conversations from the index, 'include' to undo an exclusion. The 'excluded' boolean indicates current state.",
     });
   }
 
@@ -118,37 +122,31 @@ export async function handleManageProjects(
       return toolError("projects parameter is required for 'exclude' action");
     }
 
-    if (getIndexProgress().running) {
-      return toolError("Cannot exclude projects while indexing is in progress.");
-    }
-
-    // Resolve against ALL discovered projects
-    const { matched, not_found } = resolveProjectsByPath(params.projects, allKnownProjects);
+    const { matched, not_found } = resolveProjectsByPath(params.projects, allProjects);
 
     const excluded: string[] = [];
-    const skipped: string[] = [];
+    const skipped: string[] = []; // already excluded
     let sessionsDeleted = 0;
 
-    // Separate matching from DB mutations so we can run deletes in a transaction
-    const toExclude: ProjectInfo[] = [];
-    for (const match of matched) {
-      if (excludedSet.has(match.dirName)) {
-        skipped.push(match.dirName);
-      } else {
-        toExclude.push(match);
-      }
+    // A run that is going on, here or in another process (e.g. the SessionEnd
+    // hook), could put the conversations back
+    if (!acquireLock(CONFIG.loreDir)) {
+      return toolError("Cannot exclude projects while indexing is in progress. Try again when it has finished.");
     }
+    try {
+      for (const { dirName } of matched) {
+        (excludedSet.has(dirName) ? skipped : excluded).push(dirName);
+        excludedSet.add(dirName);
+      }
+      config.excluded_projects = [...excludedSet];
+      if (excluded.length > 0) saveUserConfig(config);
 
-    if (toExclude.length > 0) {
+      // Also of those already excluded: `index` with a project indexes it anyway
       db.transaction(() => {
-        for (const match of toExclude) {
-          config.excluded_projects.push(match.dirName);
-          excludedSet.add(match.dirName);
-          sessionsDeleted += deleteProjectData(db, match.dirName);
-          excluded.push(match.dirName);
-        }
+        for (const { dirName } of matched) sessionsDeleted += deleteProjectData(db, dirName);
       })();
-      saveUserConfig(config);
+    } finally {
+      releaseLock(CONFIG.loreDir);
     }
 
     return toolResult({
@@ -168,11 +166,7 @@ export async function handleManageProjects(
     }
 
     // Resolve against the excluded list
-    const excludedProjects = config.excluded_projects.map((dirName) => {
-      const proj = allKnownProjects.find((p) => p.dirName === dirName);
-      return { dirName, dirPath: proj?.dirPath || "", name: proj?.name || dirName };
-    });
-
+    const excludedProjects = allProjects.filter((p) => excludedSet.has(p.dirName));
     const { matched, not_found } = resolveProjectsByPath(params.projects, excludedProjects);
 
     const included: string[] = [];

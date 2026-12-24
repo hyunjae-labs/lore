@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
+import { getSessionCount, upsertProject, upsertSession } from "../src/db/queries.js";
 import { SCHEMA_SQL, VEC_TABLE_SQL, FTS_TABLE_SQL } from "../src/db/schema.js";
 import { handleManageProjects } from "../src/tools/manage-projects.js";
 import { loadUserConfig, saveUserConfig } from "../src/config.js";
@@ -16,6 +17,12 @@ function makeDb(): Database.Database {
   db.exec(VEC_TABLE_SQL);
   db.exec(FTS_TABLE_SQL);
   return db;
+}
+
+/** Put a project with conversations into the index. */
+function addIndexed(db: Database.Database, dirName: string, ...sessionIds: string[]): void {
+  const project_id = upsertProject(db, { dir_name: dirName, path: dirName, name: dirName });
+  for (const session_id of sessionIds) upsertSession(db, { project_id, session_id, jsonl_path: `${session_id}.jsonl` });
 }
 
 const DUMMY_LINE = JSON.stringify({
@@ -125,6 +132,29 @@ describe("manage_projects", () => {
     expect(result.status).toBe("ok");
     expect(result.skipped).toContain("-Users-test-alpha");
     expect(result.excluded.length).toBe(0);
+    db.close();
+  });
+
+  it("exclude deletes what was indexed on request after the exclusion", async () => {
+    const db = makeDb();
+    await handleManageProjects(db, { action: "exclude", projects: ["-Users-test-alpha"] });
+    addIndexed(db, "-Users-test-alpha", "s1");
+
+    const result = JSON.parse((await handleManageProjects(db, { action: "exclude", projects: ["-Users-test-alpha"] })).content[0].text);
+    expect(result.sessions_deleted).toBe(1);
+    expect(loadUserConfig().excluded_projects).toEqual(["-Users-test-alpha"]);
+    db.close();
+  });
+
+  it("exclude is refused while another process is indexing", async () => {
+    const db = makeDb();
+    addIndexed(db, "-Users-test-alpha", "s1");
+    writeFileSync(join(loreDir, "index.lock"), String(process.ppid));
+
+    const result = await handleManageProjects(db, { action: "exclude", projects: ["-Users-test-alpha"] });
+    expect(result.content[0].text).toContain("indexing is in progress");
+    expect(loadUserConfig().excluded_projects).toEqual([]);
+    expect(getSessionCount(db)).toBe(1);
     db.close();
   });
 
@@ -260,6 +290,39 @@ describe("manage_projects", () => {
 
     delete process.env.CODEX_SESSIONS_DIR;
     delete process.env.CLAUDE_PROJECTS_DIR;
+    db.close();
+  });
+
+  it("counts and excludes a project whose transcripts are gone but still in the index", async () => {
+    const db = makeDb();
+    addIndexed(db, "-Users-test-old", "old-1");
+
+    const list = JSON.parse((await handleManageProjects(db, { action: "list" })).content[0].text);
+    expect(list.only_in_index).toMatch(/^1 more project/);
+    expect(list.projects.map((p: any) => p.dir_name)).not.toContain("-Users-test-old");
+
+    const result = JSON.parse((await handleManageProjects(db, { action: "exclude", projects: ["/Users/test/old"] })).content[0].text);
+    expect(result).toMatchObject({ excluded: ["-Users-test-old"], sessions_deleted: 1 });
+    expect(loadUserConfig().excluded_projects).toEqual(["-Users-test-old"]);
+    db.close();
+  });
+
+  it("counts conversations on disk and in the index once", async () => {
+    const db = makeDb();
+    addIndexed(db, "-Users-test-alpha", "s1", "old-1"); // s1 is also on disk
+    const list = JSON.parse((await handleManageProjects(db, { action: "list" })).content[0].text);
+    expect(list.projects.find((p: any) => p.dir_name === "-Users-test-alpha").session_count).toBe(2);
+    db.close();
+  });
+
+  it("list shows an exclusion whose folder is gone, and include undoes it", async () => {
+    saveUserConfig({ excluded_projects: ["-Users-test-gone"] });
+    const db = makeDb();
+    const list = JSON.parse((await handleManageProjects(db, { action: "list" })).content[0].text);
+    expect(list.projects).toContainEqual({ dir_name: "-Users-test-gone", name: "-Users-test-gone", session_count: 0, excluded: true });
+
+    await handleManageProjects(db, { action: "include", projects: ["/Users/test/gone"] });
+    expect(loadUserConfig().excluded_projects).toEqual([]);
     db.close();
   });
 

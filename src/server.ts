@@ -69,7 +69,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     "index",
     "Index Claude Code sessions for search. No params = index all non-excluded projects. Pass 'project' with a path to index a specific project (even if excluded).",
     {
-      mode: z.enum(["rebuild", "cancel"]).optional().describe("rebuild: deletes ALL indexed data and re-indexes from scratch. cancel: stop running index."),
+      mode: z.enum(["rebuild", "cancel"]).optional().describe("rebuild: read every transcript on disk again and replace those conversations; conversations whose transcript is gone are kept. cancel: stop running index."),
       project: z.string().optional().describe("Project path (e.g., '/Users/me/my-app') or dir_name to index a specific project."),
     },
     async (args): Promise<ToolResult> => {
@@ -101,7 +101,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
   // manage_projects tool
   server.tool(
     "manage_projects",
-    "Manage which projects are indexed. All projects are indexed by default (opt-out model). Use 'list' to see all projects and their status. Use 'exclude' to stop indexing a project and clean up its data. Use 'include' to undo an exclusion.",
+    "Manage which projects are indexed. All projects are indexed by default (opt-out model). Use 'list' to see all projects and their status. Use 'exclude' to stop indexing a project and delete its conversations from the index; those whose transcript is gone cannot be indexed again. Use 'include' to undo an exclusion.",
     {
       action: z.enum(["exclude", "include", "list"]),
       projects: z.array(z.string()).optional().describe("Project paths (e.g., '/Users/me/my-app') or dir_names. Supports batch."),

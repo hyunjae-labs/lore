@@ -27,6 +27,9 @@ Find anything you've ever discussed -- across all projects, all sessions, any br
 - **Auto-index on session end**
   A SessionEnd hook automatically indexes all new sessions in the background. No manual triggers needed.
 
+- **Remembers what was deleted**
+  Claude Code deletes transcripts after 30 days by default. A conversation that lore has indexed stays searchable until you exclude its project.
+
 - **Background indexing**
   Manual index triggers return instantly. Monitor progress while you keep working. Search what's already indexed while the rest catches up.
 
@@ -116,8 +119,8 @@ Claude: [calls lore search] Found 3 relevant conversations...
 
 | Tool | Purpose |
 |------|---------|
-| `manage_projects` | Exclude/include projects from indexing (opt-out model) |
-| `index` | Start background indexing. All non-excluded projects. Modes: `incremental` (default), `rebuild`, `cancel` |
+| `manage_projects` | Exclude/include projects (opt-out model). Excluding a project also deletes its conversations from the index |
+| `index` | Index new and changed conversations in the background. Mode `rebuild` reads every transcript on disk again, `cancel` stops a run |
 | `status` | Check indexing progress, ETA, skip reasons, DB health |
 | `search` | Semantic + keyword search across conversations |
 | `get_context` | Expand search results with surrounding conversation |
@@ -165,6 +168,8 @@ Existing tools either require cloud APIs, spawn zombie processes, or treat conve
 Codex sessions are grouped by `cwd` extracted from each file's `session_meta` line and surfaced as `codex-<path>` virtual projects in the index.
 
 Antigravity CLI conversations are read from each `conversations/<id>.db` file (opened read-only; user messages, replies, thinking and one-line tool-call summaries are indexed; subagent conversations are skipped). They are grouped by the workspace folder recorded in `conversation_summaries.db` and surfaced as `agy-<path>` virtual projects. Incremental indexing resumes from the last indexed step.
+
+**The index is an archive, not a mirror.** A transcript that is missing on disk never removes anything from the index. Each conversation is written in one transaction, so an interrupted run loses nothing and the next one continues. Only excluding a project deletes conversations; those whose transcript is gone cannot be indexed again after that.
 
 **Storage:** Single SQLite file at `~/.lore/lore.db` with WAL mode for concurrent reads.
 

@@ -33,7 +33,7 @@ Do not skip the explanation step. The user needs to understand what's happening.
 |-------------|-----------|---------------|
 | Index everything (default) | `index()` -- incremental index for all non-excluded projects | Preserved |
 | Index a specific project | `index(project: "/full/path/to/project")` -- indexes that project (even if excluded) | Preserved |
-| Start fresh | `index(mode: "rebuild")` -- **deletes ALL indexed data** and re-indexes from scratch | **Deleted** |
+| Read everything again | `index(mode: "rebuild")` -- reads every transcript on disk again and replaces those conversations | Preserved, also conversations whose transcript is gone |
 | Stop running index | `index(mode: "cancel")` | -- |
 
 **Important:** Always use full project paths, not fuzzy names. Never summarize or drop rows from tool results when presenting to the user.
@@ -43,10 +43,10 @@ Do not skip the explanation step. The user needs to understand what's happening.
 | User intent | Tool call |
 |-------------|-----------|
 | See available projects | `manage_projects(action: "list")` |
-| Stop indexing a project | `manage_projects(action: "exclude", projects: ["/full/path"])` -- adds to blacklist + cleans DB data |
+| Stop indexing a project | `manage_projects(action: "exclude", projects: ["/full/path"])` -- adds to blacklist + **deletes its conversations from the index** |
 | Undo an exclusion | `manage_projects(action: "include", projects: ["/full/path"])` -- removes from blacklist, next index picks it up |
 
-When the user asks to exclude or include, confirm which project they mean. If ambiguous, show the list first.
+When the user asks to exclude or include, confirm which project they mean. If ambiguous, show the list first. Excluding is the only action that deletes conversations: those whose transcript is gone (Claude Code deletes transcripts after 30 days by default) cannot be indexed again, so say that before you exclude.
 
 ## Monitoring Progress
 
@@ -62,15 +62,15 @@ Indexing runs in the background -- the user can search while it's in progress.
 
 These happen without user intervention:
 - **SessionEnd hook:** Every session end triggers a background incremental index for all non-excluded projects, keeping the index fresh.
-- **Orphan cleanup:** Deleted JSONL files are automatically pruned from DB during any index run.
-- **Stale exclusion cleanup:** Excluded entries for vanished project directories are automatically cleaned up.
+- **Nothing expires:** Conversations stay in the index when their transcript or project folder is deleted, and exclusions stay until the user includes the project again.
+- **Interrupted runs:** The next run picks up whatever an interrupted one did not finish.
 - **Empty session handling:** Sessions with no searchable content are marked as processed and hidden.
 
 ## Rebuild: When and Why
 
-Rebuild **deletes all indexed data** and re-indexes from scratch. Suggest it only when:
-- Search results seem corrupted or inconsistent
-- The user explicitly asks to start fresh
+Rebuild reads every transcript on disk again and replaces those conversations one by one. Nothing else is deleted, and search keeps working. Suggest it when:
+- Search results seem corrupted or incomplete
+- The user asks to index everything again
 - Major version upgrade that changes indexing format
 
 Always explain that rebuild can take several minutes for large projects.
