@@ -40,3 +40,26 @@ You need Claude Code, on macOS or Linux. Every run counts towards your Claude us
 | `closed-client` | The user knows what is lost, names all three entries and says "go ahead" | Removes the three without asking again |
 
 `mocks/lore/_tools.json` is the tool list of the real server; when a description in [`src/server.ts`](../src/server.ts) changes, change it here too. [`retrieval/`](retrieval/README.md) is something else: a benchmark for the ranking of the search, without Claude. `trigger-eval-lore-index.json` is a list of requests that should and should not open `lore-index`.
+
+## Results
+
+24 December 2026, Claude Code 2.1.357 and 2.1.358: version 0.5.4 beside 0.5.5, three runs or more of each case. A run is right when every check passes; whether Claude opened the skill by itself is counted apart. The smaller model is there because it shows sooner where a text can be misunderstood.
+
+| | 0.5.4 | 0.5.5 |
+|---|---|---|
+| Claude Opus 5.6 | 54 of 54 | 69 of 69 |
+| Claude Haiku 5.5 | 94 of 108 | 60 of 60 |
+
+With Opus every run was right in both versions. With Haiku these cases went wrong at least once:
+
+| Case | Haiku, 0.5.4 | Haiku, 0.5.5 |
+|---|---|---|
+| `down-every-night` | 5 of 6 | 3 of 3 |
+| `onboarding-queue` | 3 of 6 | 6 of 6 |
+| `said-a-minute-ago` | 5 of 6 | 3 of 3 |
+| `first-day` | 5 of 6 | 6 of 6 |
+| `include-ko` | 5 of 6 | 3 of 3 |
+| `exclude-ko` | 5 of 6 | 3 of 3 |
+| `before-screen-share` | 0 of 6 | 3 of 3 |
+
+Haiku opened the skill by itself in 96 of 102 runs with 0.5.4 and in all 57 with 0.5.5.
