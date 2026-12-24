@@ -42,7 +42,7 @@ Do not skip the explanation step. The user needs to understand what's happening.
 | Read everything again | `index(mode: "rebuild")` -- reads every transcript on disk again and replaces those conversations | Preserved, also conversations whose transcript is gone |
 | Stop running index | `index(mode: "cancel")` | -- |
 
-**Important:** Here and in `manage_projects`, pass `dir_name` exactly as `manage_projects(action: "list")` shows it. A folder path reaches only the Claude Code row, and a bare folder name or the long `name` is `not_found`. Never summarize or drop rows from tool results when presenting to the user.
+**Important:** Here and in `manage_projects`, pass `dir_name` exactly as `manage_projects(action: "list")` shows it. A folder path reaches only the Claude Code row, and a bare folder name or the long `name` is `not_found`. A project that is only in the index is not in the list (`only_in_index` counts those): its `dir_name` is the last part of its `path` in `list_sessions`. Never summarize or drop rows from tool results when presenting to the user.
 
 ## Project Management (Opt-Out)
 
