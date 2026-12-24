@@ -28,7 +28,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     {
       query: z.string(),
       project: z.string().optional().describe("Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."),
-      session: z.string().optional().describe("Filter by session ID (UUID). Use list_sessions to find session IDs."),
+      session: z.string().optional().describe("session_id of one conversation, as list_sessions and search results show it."),
       branch: z.string().optional(),
       after: z.string().optional(),
       before: z.string().optional(),
@@ -70,7 +70,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     "Index Claude Code, Codex and Antigravity (agy) sessions for search. No params = index all non-excluded projects. Pass 'project' to index a specific project (even if excluded).",
     {
       mode: z.enum(["rebuild", "cancel"]).optional().describe("rebuild: read every transcript on disk again and replace those conversations; conversations whose transcript is gone are kept. cancel: stop running index."),
-      project: z.string().optional().describe("dir_name of a project, as manage_projects lists it. A folder path (e.g., '/Users/me/my-app') reaches only its Claude Code project."),
+      project: z.string().optional().describe("dir_name of a project, as manage_projects lists it. A folder path (e.g., '/Users/me/my-app') reaches at most its Claude Code project."),
     },
     async (args): Promise<ToolResult> => {
       return handleIndex(db, {
@@ -104,7 +104,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     "Manage which projects are indexed. All projects are indexed by default (opt-out model). Use 'list' to see all projects and their status. Use 'exclude' to stop indexing a project and delete its conversations from the index; those whose transcript is gone cannot be indexed again. Use 'include' to undo an exclusion.",
     {
       action: z.enum(["exclude", "include", "list"]),
-      projects: z.array(z.string()).optional().describe("dir_names, as 'list' shows them. A folder path (e.g., '/Users/me/my-app') reaches only its Claude Code project, not the codex- and agy- ones. Supports batch."),
+      projects: z.array(z.string()).optional().describe("dir_names, as 'list' shows them. A folder path (e.g., '/Users/me/my-app') reaches at most its Claude Code project, not the codex- and agy- ones. Supports batch."),
     },
     async (args): Promise<ToolResult> => {
       return handleManageProjects(db, {
@@ -117,7 +117,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
   // status tool
   server.tool(
     "status",
-    "Check the health and progress of lore indexing. Shows indexing status, session counts, DB size. Use this to monitor indexing progress after calling index.",
+    "Check the health and progress of lore indexing. Shows indexing status, session counts, DB size. Use this to monitor indexing progress after calling index. 'never_run' only means that this server has not started a run: db.total_sessions says how much is indexed.",
     {},
     async (): Promise<ToolResult> => {
       return handleStatus(db);

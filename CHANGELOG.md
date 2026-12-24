@@ -7,6 +7,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.5] - 2026-12-24
+
+**Claude uses lore more accurately, and before it removes a project it tells you what cannot be brought back.**
+
+### What was wrong
+
+lore comes with two skills, the texts that tell Claude how to use it. In some places they had fallen behind the program, so Claude could misread the state of the index or miss conversations that were there.
+
+### How it is fixed
+
+Every statement was checked against the running program and brought up to date.
+
+- **State of the index:** `never_run` means that this session has not started an indexing run. Claude no longer takes it for a fault and answers with the number of conversations that are indexed.
+- **When a search finds nothing useful:** Claude goes by what the results say, not by their score. It drops the filters first and then uses broader words.
+- **Filters:** "until the 5th" now includes the 5th. The skill also says that only Claude Code conversations have a branch, and that a folder with a name in Korean, for example, is found by its full path, not by the name alone.
+- **Indexing or removing one project:** the Codex and Antigravity conversations of the same folder are not left out.
+
+### Also fixed
+
+- Before Claude removes a project, it tells you that conversations whose transcript is gone cannot be brought back, and waits for your answer.
+- Claude searches at once and asks only when the results belong to different pieces of work.
+- Requests in Korean such as "저번에" or "색인" also reach lore.
+- If you use [scribe](https://github.com/hyunjae-labs/scribe) too, Claude looks up the rules and decisions in force now in the scribe notes first. lore is for what was said and done in past conversations.
+
+### Changed
+
+- New: [`evals/`](evals/README.md), 18 situations with invented conversations that check whether Claude does what the texts say.
+
+### How to update
+
+In a terminal, run `claude plugin marketplace update` and then `claude plugin update lore@clauder`. If you installed lore with `npm install -g`, run `getlore update`. Then restart the sessions that are open. Your index stays as it is.
+
 ## [0.5.4] - 2026-12-24
 
 **lore no longer loses old conversations.**

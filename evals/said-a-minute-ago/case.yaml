@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: said-a-minute-ago
+context:
+  history_file: history.jsonl

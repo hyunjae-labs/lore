@@ -3,3 +3,4 @@ dist/
 .claude/
 .entire/
 .DS_Store
+evals/results/

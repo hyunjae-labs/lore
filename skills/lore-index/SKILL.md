@@ -42,7 +42,7 @@ Do not skip the explanation step. The user needs to understand what's happening.
 | Read everything again | `index(mode: "rebuild")` -- reads every transcript on disk again and replaces those conversations | Preserved, also conversations whose transcript is gone |
 | Stop running index | `index(mode: "cancel")` | -- |
 
-**Important:** Here and in `manage_projects`, pass `dir_name` exactly as `manage_projects(action: "list")` shows it. A folder path reaches only the Claude Code row, and a bare folder name or the long `name` is `not_found`. A project that is only in the index is not in the list (`only_in_index` counts those): its `dir_name` is the last part of its `path` in `list_sessions`. Never summarize or drop rows from tool results when presenting to the user.
+**Important:** Here and in `manage_projects`, pass `dir_name` exactly as `manage_projects(action: "list")` shows it. A folder path reaches at most the Claude Code row, and a bare folder name or the long `name` is `not_found`. A project that is only in the index is not in the list (`only_in_index` counts those): to exclude it, take the last part of its `path` in `list_sessions` as the `dir_name`. Never summarize or drop rows from tool results when presenting to the user.
 
 ## Project Management (Opt-Out)
 
@@ -52,7 +52,7 @@ Do not skip the explanation step. The user needs to understand what's happening.
 | Stop indexing a project | After the warning and the go-ahead below: `manage_projects(action: "exclude", projects: ["<dir_name>"])` -- adds to blacklist + **deletes its conversations from the index** |
 | Undo an exclusion | `manage_projects(action: "include", projects: ["<dir_name>"])` -- removes from blacklist, next index picks it up. To search it right away, call `index()` too |
 
-**Before the exclude call, write to the user what cannot come back, and ask whether to go on.** Afterwards is too late. Excluding is the only action that deletes conversations. Those whose transcript is gone (Claude Code deletes transcripts after 30 days by default) cannot be indexed again, not even after `include`. The list does not show which ones they are, so do this every time, also when the request is plain.
+**Before the exclude call, write to the user what cannot come back, and ask whether to go on.** Afterwards is too late. Excluding is the only action that deletes conversations. Those whose transcript is gone (Claude Code deletes transcripts after 30 days by default) cannot be indexed again, not even after `include`. The list does not show which ones they are, so do this every time, also when the request is plain, unless the user has already said that losing them is fine.
 
 When the user asks to exclude or include, confirm which project they mean. If ambiguous, show the list first.
 
@@ -75,6 +75,6 @@ These happen without user intervention:
 Rebuild replaces conversations one by one. Nothing else is deleted, and search keeps working. Suggest it when:
 - Search results seem corrupted or incomplete
 - The user asks to index everything again
-- Major version upgrade that changes indexing format (to change only the embedding model, run `getlore reembed` instead)
+- Major version upgrade that changes indexing format (to change only the embedding model, run `npx -y getlore reembed` instead)
 
 Always explain that rebuild can take several minutes for large projects.

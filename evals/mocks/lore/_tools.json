@@ -1,0 +1,173 @@
+{
+  "tools": [
+    {
+      "name": "search",
+      "description": "Search through past Claude Code, OpenAI Codex CLI and Google Antigravity CLI (agy) conversations across all projects. Use when the user asks about previous discussions, past decisions, or anything from a prior conversation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string",
+            "description": "Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."
+          },
+          "session": {
+            "type": "string",
+            "description": "session_id of one conversation, as list_sessions and search results show it."
+          },
+          "branch": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "get_context",
+      "description": "Retrieve more conversation context around a specific search result. Use ONLY after calling search, when you need to see what was discussed before or after a result.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chunk_id": {
+            "type": "number"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "before",
+              "after",
+              "both"
+            ]
+          },
+          "count": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "chunk_id"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "index",
+      "description": "Index Claude Code, Codex and Antigravity (agy) sessions for search. No params = index all non-excluded projects. Pass 'project' to index a specific project (even if excluded).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "rebuild",
+              "cancel"
+            ],
+            "description": "rebuild: read every transcript on disk again and replace those conversations; conversations whose transcript is gone are kept. cancel: stop running index."
+          },
+          "project": {
+            "type": "string",
+            "description": "dir_name of a project, as manage_projects lists it. A folder path (e.g., '/Users/me/my-app') reaches at most its Claude Code project."
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "list_sessions",
+      "description": "List all indexed Claude Code, Codex and Antigravity (agy) sessions. Use when the user wants to browse conversation history or find sessions by project/date.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."
+          },
+          "limit": {
+            "type": "number"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "recent",
+              "oldest"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "manage_projects",
+      "description": "Manage which projects are indexed. All projects are indexed by default (opt-out model). Use 'list' to see all projects and their status. Use 'exclude' to stop indexing a project and delete its conversations from the index; those whose transcript is gone cannot be indexed again. Use 'include' to undo an exclusion.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "exclude",
+              "include",
+              "list"
+            ]
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "dir_names, as 'list' shows them. A folder path (e.g., '/Users/me/my-app') reaches at most its Claude Code project, not the codex- and agy- ones. Supports batch."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "status",
+      "description": "Check the health and progress of lore indexing. Shows indexing status, session counts, DB size. Use this to monitor indexing progress after calling index. 'never_run' only means that this server has not started a run: db.total_sessions says how much is indexed.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {}
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    }
+  ]
+}
