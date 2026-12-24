@@ -79,11 +79,11 @@ Broad questions span multiple sessions. Break into angles and fire ALL in parall
 | Parameter | Description |
 |-----------|-------------|
 | `query` | Keyword anchors + semantic phrase |
-| `project` | Folder path (`/Users/foo/my-app`), `dirName`, or a part of either (`my-app`). A part also finds longer names such as `my-app-v2`: look at `project` in the results. `~` is not expanded: `~/my-app` finds nothing. For a folder whose name is not in a-z (`가게`) give the path (`/Users/foo/가게`): the name alone misses Claude Code. Leave it out to search all projects |
+| `project` | Folder path (`/Users/foo/my-app`), `dirName`, or a part of either (`my-app`). Each also finds longer names such as `my-app-v2`: look at `project` in the results. `~` is not expanded: `~/my-app` finds nothing. For a folder whose name has letters outside a-z (`가게`) give the path (`/Users/foo/가게`): the name alone misses Claude Code. Leave it out to search all projects |
 | `session` | One conversation: its `session_id`, whole, from `list_sessions` or a result |
 | `branch` | Git branch name, exact match. Only Claude Code conversations have one: with it, the other two are left out |
 | `before` | Results before this date (YYYY-MM-DD). That day is not included: for "until the 5th" pass the 6th |
-| `after` | Results from this date on (YYYY-MM-DD). Days begin at midnight UTC: when the first hours of a local day matter, pass the day before |
+| `after` | Results from this date on (YYYY-MM-DD). In `before` too, days begin at midnight UTC: when the first or last hours of a local day matter, pass one day earlier or later |
 | `limit` | 5-10 per query |
 
 **Filtering by agent:** to scope a search to one agent only, pass `codex--Users-foo-my-app` or `agy--Users-foo-my-app`, or just `codex--` or `agy--` for all its projects. A Claude Code `dirName` has no prefix and finds the other two as well, so for Claude Code only pass `.claude/projects/-Users-foo-my-app`, or `.claude/projects/` for all its projects.

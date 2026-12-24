@@ -19,9 +19,9 @@ lore comes with two skills, the texts that tell Claude how to use it. In some pl
 
 Every statement was checked against the running program and brought up to date.
 
-- **State of the index:** `never_run` means that this session has not started an indexing run. Claude no longer takes it for a fault and answers with the number of conversations that are indexed.
+- **State of the index:** when lore reports `never_run`, this session has not started an indexing run. Claude no longer takes that for a fault and answers with the number of conversations that are indexed.
 - **When a search finds nothing useful:** Claude goes by what the results say, not by their score. It drops the filters first and then uses broader words.
-- **Filters:** "until the 5th" now includes the 5th. The skill also says that only Claude Code conversations have a branch, and that a folder with a name in Korean, for example, is found by its full path, not by the name alone.
+- **Dates:** when you ask for "until the 5th", Claude now searches so that the 5th is included. The skill also says that only Claude Code conversations have a branch, and that a folder with a name in Korean, for example, is found by its full path, not by the name alone.
 - **Indexing or removing one project:** the Codex and Antigravity conversations of the same folder are not left out.
 
 ### Also fixed
@@ -33,7 +33,7 @@ Every statement was checked against the running program and brought up to date.
 
 ### Changed
 
-- New: [`evals/`](evals/README.md), 18 situations with invented conversations that check whether Claude does what the texts say.
+- New: [`evals/`](evals/README.md), 18 situations with invented conversations that check whether Claude does what the skills say.
 
 ### How to update
 
