@@ -146,7 +146,7 @@ Claude Code stores every conversation as a JSONL transcript in `~/.claude/projec
 
 But there's no way to search through them. You can't ask "what approach did we take for the auth middleware?" or "which project had that database migration discussion?"
 
-Existing tools either require cloud APIs, spawn zombie processes, or treat conversations as generic documents. lore is purpose-built for AI coding sessions: it understands turn boundaries, tool-use chains, and thinking blocks, and reads Claude Code and Codex JSONL and Antigravity CLI conversation databases natively. It runs entirely locally with zero dependencies beyond Node.js.
+lore is built for these conversations. It understands turn boundaries, tool-use chains and thinking blocks, and reads the files of all three tools as they are. Indexing and search run on your computer, without a cloud service or an API key; all you need is Node.js.
 
 ## How It Works
 

@@ -171,10 +171,10 @@ If a command says that another indexing process is running, run it again a littl
 
 Internal version bump.
 
-## [0.2.35] - 2026-04-XX
+## [0.2.35] - 2026-03-26
 
 Cleaned stale references from the old opt-in project management model.
 
-## [0.2.34] - 2026-04-XX
+## [0.2.34] - 2026-03-26
 
 Switched to opt-out indexing model. Fixed hooks duplication. Documentation updates.
