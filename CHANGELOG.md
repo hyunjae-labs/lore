@@ -7,6 +7,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.6] - 2026-12-24
+
+**New conversations are indexed when a session ends, on a slow or busy computer too.**
+
+### What was wrong
+
+Claude Code gives everything that runs at the end of a session 1.5 seconds. lore can take longer than that to start: on a slow or busy computer, or while a new version is being downloaded. Then Claude Code stopped it before the indexing had begun and printed `SessionEnd hook … failed: Hook cancelled`. The new conversations had to wait for a later session that left enough time.
+
+### How it is fixed
+
+The plugin now starts the indexing separately, so it goes on after Claude Code has closed.
+
+### How to update
+
+In a terminal, run `claude plugin marketplace update` and then `claude plugin update lore@clauder`. Then restart the sessions that are open. The next time a session ends, lore indexes everything that was missed and whose transcript is still there. If you use lore without the plugin, nothing changes for you.
+
 ## [0.5.5] - 2026-12-24
 
 **Claude uses lore more accurately, and before it removes a project it tells you what cannot be brought back.**
