@@ -1,6 +1,6 @@
 # lore
 
-[한국어 README](README.ko.md)
+[한국어 README](README.ko.md) · [Changelog](CHANGELOG.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -57,24 +57,24 @@ Or only the MCP server:
 
 ```bash
 # No install needed — always runs latest version
-claude mcp add -s user lore -- npx getlore
+claude mcp add -s user lore -- npx -y getlore@latest
 
 # Or for a single project only
-claude mcp add -s project lore -- npx getlore
+claude mcp add -s project lore -- npx -y getlore@latest
 ```
 
 ### Add to OpenAI Codex CLI
 
 ```bash
 # No install needed
-codex mcp add lore -- npx getlore
+codex mcp add lore -- npx -y getlore@latest
 ```
 
 ### Add to Google Antigravity CLI (agy)
 
 ```bash
 # No install needed
-agy mcp add lore npx -y getlore
+agy mcp add lore npx -y getlore@latest
 ```
 
 lore indexes agy conversations whichever agent you search from; registering it in agy lets agy search your history too.

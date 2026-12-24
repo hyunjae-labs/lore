@@ -1,5 +1,7 @@
 # Changelog
 
+[한국어](CHANGELOG.ko.md) (from 0.5.4)
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
@@ -7,22 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.4] - 2026-12-24
 
-### Fixed
-- **Old conversations disappeared from the index.** Every index run deleted conversations whose transcript was no longer on disk, and Claude Code deletes transcripts after 30 days by default. Conversations now stay until you exclude their project, as the README always said.
-- **`rebuild` could lose conversations.** It deleted a whole project before reading it again, including conversations whose transcript was gone or could not be read. It now replaces one conversation at a time, after reading it.
-- **An interrupted conversation was never finished.** Its new size was recorded before its content, so the next run took it for done. Both are now written in one transaction. The next run finishes Claude Code and Codex conversations that earlier versions left like that.
-- **Messages written while their transcript was being read could be skipped.**
-- **A transcript that could not be read was never tried again**, and more than 512 MB of new content could not be read at all.
-- **`search` and `list_sessions` found nothing for a `project` given as a folder path**, although the search skill says to pass one. They now accept a path, a `dir_name` or a part of either.
-- **One failing conversation stopped the whole run.** The others are now indexed, and `getlore index` prints the error.
+**lore no longer loses old conversations.**
+
+### What was wrong
+
+Claude Code deletes the transcript of a session that you have not used for 30 days (its default). Each time lore indexed, which the plugin does after every session, it also removed the conversations whose transcript was gone. So the oldest conversations, the ones you need lore for most, disappeared from the search one after another. This began with 0.2.27 (March 22, 2026).
+
+### How it is fixed
+
+The index is now an archive, not a mirror of the disk: a conversation stays when its transcript is gone.
+
+- Only excluding a project removes conversations.
+- A conversation is replaced only after its transcript has been read to the end. An interrupted run loses nothing, and the next one continues.
+- Rebuilding the index (`rebuild`) keeps conversations whose transcript is gone. Before, it deleted the whole project first, including conversations that it could not read again.
+
+### Also fixed
+
+- Searching in one project found nothing when `project` was a folder path, which is what the search skill told Claude to pass. `search` and `list_sessions` now accept a path, a `dir_name` or a part of either.
+- A conversation with more than 512 MB of new content could not be read, and a transcript that failed to read was never tried again.
+- Messages written while their transcript was being read could be skipped.
+- One failing conversation stopped the whole run. Now the others are indexed, and `getlore index` prints the error.
 - A run that was cancelled during its last conversation cancelled the next run too.
-- **An excluded project was indexed again** when its folder had disappeared and come back, or when it was excluded while another process was indexing. `exclude` is now refused while any process is indexing. Used again, it also deletes what was indexed on request after the exclusion.
+- An excluded project could be indexed again: when its folder under `~/.claude/projects` had disappeared and come back, or when it was excluded while another session was indexing. Excluding is now refused while any session is indexing. If this happened to one of your projects, exclude it again.
+- If an old version was installed with `npm install -g getlore`, the plugin kept indexing with it after every session. It now always runs the newest version.
 
 ### Changed
-- `manage_projects` can also exclude projects that are only in the index. `list` says how many there are, and its counts include indexed conversations whose transcript is gone.
-- Deleting a transcript no longer removes the conversation from lore. Exclude the project to remove its conversations.
 
-To fill gaps that earlier versions left, run `index` with mode `rebuild` once.
+- A conversation that you delete in Claude Code or in the Claude app stays in lore. A single conversation cannot be removed; excluding its project removes all conversations of that project.
+- Projects that exist only in the index can be excluded too. The project list says how many there are, and its session counts include conversations whose transcript is gone.
+
+### How to update
+
+1. In a terminal, run `claude plugin update lore@clauder` if you use the plugin, and `getlore update` if you ever installed lore with `npm install -g`. `npx` alone needs nothing. Then restart the sessions that are open: one that still runs the old version deletes again when it indexes.
+2. Conversations that are already gone can only come back from a backup such as Time Machine. Either:
+   - put the missing transcripts back into their folders under `~/.claude/projects`, without replacing any file that is there. Run `npx -y getlore@latest index` right away, because Claude Code deletes them again. Or
+   - put back an older copy of the whole folder `~/.lore`: close all sessions, move the current folder away and put the old one in its place. The next index run adds the newer conversations that are still on disk.
+3. Optional: run `npx -y getlore@latest index --mode rebuild` in a terminal and let it finish. It fills the gaps that older versions left, about 1% of the messages on one large index. It takes as long as the first indexing and shows no progress until it is done.
+
+If a command says that another indexing process is running, run it again a little later.
 
 ## [0.5.3] - 2026-12-22
 

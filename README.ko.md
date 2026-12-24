@@ -2,7 +2,7 @@
 
 **AI와 나눈 지난 대화를 전부 찾아 줍니다.** Claude Code, OpenAI Codex CLI, Google Antigravity CLI(`agy`)에서 나눈 대화를 프로젝트와 세션을 가리지 않고 한 번에 찾습니다.
 
-[English README](README.md)
+[English README](README.md) · [변경 기록](CHANGELOG.ko.md)
 
 ```
 나: 지난주에 로그인 구조 바꾸는 얘기 했었는데 어떻게 하기로 했지?
@@ -36,9 +36,9 @@ Claude Code에서 플러그인으로 설치합니다.
 Node.js 20 이상이 필요합니다. 플러그인 없이 검색 도구(MCP)만 쓰려면 터미널에서 이렇게 합니다.
 
 ```bash
-claude mcp add -s user lore -- npx getlore   # Claude Code
-codex mcp add lore -- npx getlore            # Codex CLI
-agy mcp add lore npx -y getlore              # Antigravity CLI
+claude mcp add -s user lore -- npx -y getlore@latest   # Claude Code
+codex mcp add lore -- npx -y getlore@latest            # Codex CLI
+agy mcp add lore npx -y getlore@latest                 # Antigravity CLI
 ```
 
 ## 처음 한 번
