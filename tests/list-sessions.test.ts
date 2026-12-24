@@ -169,6 +169,30 @@ describe("handleListSessions", () => {
     expect(parsed.sessions[0].session_id).toBe("filter-session-alpha");
   });
 
+  it.each([
+    ["a folder path", "/Users/mina/work/shop_api", ["agy", "claude", "codex"]],
+    ["a folder path with a slash at the end", "/Users/mina/work/shop_api/", ["agy", "claude", "codex"]],
+    ["a folder path that is not in English", "/Users/mina/문서/내 가게", ["agy-ko", "claude-ko"]],
+    ["the dir_name of one agent", "codex--Users-mina-work-shop-api", ["codex"]],
+    ["part of a path", "work/shop_api", ["agy", "claude", "codex"]],
+    ["part of a name that is not in English", "가게", ["agy-ko"]],
+  ])("finds the sessions of a project by %s", async (_what, project, expected) => {
+    for (const [sessionUuid, dir] of [
+      ["claude", ".claude/projects/-Users-mina-work-shop-api"],
+      ["codex", ".codex/sessions/codex--Users-mina-work-shop-api"],
+      ["agy", ".gemini/antigravity-cli/conversations/agy--Users-mina-work-shop-api"],
+      ["claude-ko", ".claude/projects/-Users-mina--------"],
+      ["agy-ko", ".gemini/antigravity-cli/conversations/agy--Users-mina-문서-내 가게"],
+      ["other", ".claude/projects/-Users-mina-work-blog"],
+    ]) {
+      const path = `/Users/mina/${dir}`;
+      seedSession(db, { projectDirName: dir.split("/").pop()!, projectName: path, projectPath: path, sessionUuid, chunkCount: 1 });
+    }
+
+    const { sessions } = JSON.parse((await handleListSessions(db, { project })).content[0].text);
+    expect(sessions.map((s: { session_id: string }) => s.session_id).sort()).toEqual(expected);
+  });
+
   // ── 4. Respects limit parameter ──────────────────────────────────────────
 
   it("respects the limit parameter", async () => {

@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { projectGlob } from "../utils/path.js";
 
 export interface ProjectRow {
   id: number;
@@ -275,8 +276,9 @@ export function vectorSearch(
   const filterConditions: string[] = [];
   const filterParams: any[] = [];
   if (params.projectName) {
-    filterConditions.push(`LOWER(p.name) LIKE ?`);
-    filterParams.push(`%${params.projectName.toLowerCase()}%`);
+    // Compared once per project rather than once per chunk
+    filterConditions.push(`p.id IN (SELECT id FROM projects WHERE LOWER(name) GLOB ?)`);
+    filterParams.push(projectGlob(params.projectName));
   }
   if (params.sessionId) {
     filterConditions.push(`s.session_id = ?`);

@@ -27,7 +27,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     "Search through past Claude Code conversations across all projects. Use when the user asks about previous discussions, past decisions, or anything from a prior conversation.",
     {
       query: z.string(),
-      project: z.string().optional(),
+      project: z.string().optional().describe("Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."),
       session: z.string().optional().describe("Filter by session ID (UUID). Use list_sessions to find session IDs."),
       branch: z.string().optional(),
       after: z.string().optional(),
@@ -85,7 +85,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     "list_sessions",
     "List all indexed Claude Code sessions. Use when the user wants to browse conversation history or find sessions by project/date.",
     {
-      project: z.string().optional(),
+      project: z.string().optional().describe("Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."),
       limit: z.number().optional(),
       sort: z.enum(["recent", "oldest"]).optional(),
     },

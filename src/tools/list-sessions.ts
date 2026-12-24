@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { projectGlob } from "../utils/path.js";
 import { toolResult } from "./helpers.js";
 
 export interface ListSessionsParams {
@@ -20,8 +21,8 @@ export async function handleListSessions(
   const queryParams: unknown[] = [];
 
   if (params.project) {
-    filterConditions.push("p.name LIKE ?");
-    queryParams.push(`%${params.project}%`);
+    filterConditions.push("LOWER(p.name) GLOB ?");
+    queryParams.push(projectGlob(params.project));
   }
 
   const filterClause = "WHERE " + filterConditions.join(" AND ");

@@ -437,6 +437,23 @@ describe("Database", () => {
       expect(results[0].id).toBe(targetId);
     });
 
+    it("filters by the folder path of a project", () => {
+      for (const dir of ["-Users-mina-work-shop-api", "-Users-mina-work-blog"]) {
+        const path = `/Users/mina/.claude/projects/${dir}`;
+        const project_id = upsertProject(db, { dir_name: dir, path, name: path });
+        const session_id = upsertSession(db, { project_id, session_id: dir, jsonl_path: `${path}/1.jsonl` });
+        insertChunkWithVector(db, { session_id, chunk_index: 0, role: "user", content: dir, embedding: new Float32Array(384).fill(0.5) });
+      }
+
+      const results = vectorSearch(db, {
+        embedding: new Float32Array(384).fill(0.5),
+        query: "zzzz-no-fts-match",
+        limit: 5,
+        projectName: "/Users/mina/work/shop_api",
+      });
+      expect(results.map((r) => r.content)).toEqual(["-Users-mina-work-shop-api"]);
+    });
+
     it("applies session, branch and after filters before candidate truncation", () => {
       const filterProject = upsertProject(db, {
         dir_name: "filter-meta-project",

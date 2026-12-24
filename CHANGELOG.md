@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An interrupted conversation was never finished.** Its new size was recorded before its content, so the next run took it for done. Both are now written in one transaction. The next run finishes Claude Code and Codex conversations that earlier versions left like that.
 - **Messages written while their transcript was being read could be skipped.**
 - **A transcript that could not be read was never tried again**, and more than 512 MB of new content could not be read at all.
+- **`search` and `list_sessions` found nothing for a `project` given as a folder path**, although the search skill says to pass one. They now accept a path, a `dir_name` or a part of either.
 - **One failing conversation stopped the whole run.** The others are now indexed, and `getlore index` prints the error.
 - **An excluded project was indexed again** when its folder had disappeared and come back, or when it was excluded while another process was indexing. `exclude` is now refused while any process is indexing. Used again, it also deletes what was indexed on request after the exclusion.
 
