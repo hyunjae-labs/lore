@@ -273,6 +273,7 @@ export async function handleIndex(
   }
 
   // Reset progress
+  cancelRequested = false;
   progress.running = true;
   progress.sessionsScanned = 0;
   progress.sessionsIndexed = 0;
@@ -489,7 +490,6 @@ async function runIndexInBackground(
       for (const sessionInfo of sessions) {
         // Check for cancellation between sessions
         if (cancelRequested) {
-          cancelRequested = false;
           progress.error = "Cancelled by user";
           return;
         }

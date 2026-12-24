@@ -138,6 +138,19 @@ describe("the index outlives the transcripts", () => {
   });
 });
 
+it("a cancelled run does not cancel the next one", async () => {
+  writeFileSync(file("cache"), exchange("Which cache?", "We chose Redis."));
+  embedBatch.mockImplementationOnce(async (texts: string[]) => {
+    await handleIndex(db, { mode: "cancel" }); // during the last conversation
+    return texts.map(() => new Float32Array(384).fill(0.1));
+  });
+  await index();
+
+  writeFileSync(file("queue"), exchange("Which queue?", "We chose SQS."));
+  await index();
+  expect(stored("queue")).toContain("We chose SQS.");
+});
+
 describe("a conversation is written completely or not at all", () => {
   it("keeps the stored content when a rebuild fails midway", async () => {
     writeFileSync(file("cache"), exchange("Which cache?", "We chose Redis."));
