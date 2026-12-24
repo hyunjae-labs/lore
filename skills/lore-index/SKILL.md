@@ -26,7 +26,8 @@ If the user has never used lore indexing before, or asks to index without contex
 
 1. **Check current state first** -- call `status` to see if anything is indexed (`db.total_sessions`), then `manage_projects(action: "list")` to see available projects.
 2. **Explain what they're looking at:**
-   - How many projects exist, how many are excluded. By default, all are indexed.
+   - Every project in the list, by name: one that the user does not see is one they cannot decide about. Grouping by folder is fine.
+   - Which of them are excluded. By default, all are indexed.
 3. **Ask what they want:**
    - Index everything (just run `index()`)? Exclude certain projects first?
 4. **Execute based on their answer.**
@@ -42,13 +43,13 @@ Do not skip the explanation step. The user needs to understand what's happening.
 | Read everything again | `index(mode: "rebuild")` -- reads every transcript on disk again and replaces those conversations | Preserved, also conversations whose transcript is gone |
 | Stop running index | `index(mode: "cancel")` | -- |
 
-**Important:** Here and in `manage_projects`, pass `dir_name` exactly as `manage_projects(action: "list")` shows it. A folder path reaches at most the Claude Code row, and a bare folder name or the long `name` is `not_found`. When the user names a folder and not an agent, take all of its rows (no prefix, `codex-`, `agy-`): `exclude` and `include` take them in one call, `index` one after another, the next when `status` shows that the run is over. A project that is only in the index is not in the list (`only_in_index` counts those): to exclude it, take the last part of its `path` in `list_sessions` as the `dir_name`. Never summarize or drop rows from tool results when presenting to the user.
+**Important:** Here and in `manage_projects`, pass `dir_name` exactly as `manage_projects(action: "list")` shows it. A folder path reaches at most the Claude Code row, and a bare folder name or the long `name` is `not_found`. When the user names a folder and not an agent, take all of its rows (no prefix, `codex-`, `agy-`): `exclude` and `include` take them in one call, `index` one after another, the next when `status` shows that the run is over. A project that is only in the index is not in the list (`only_in_index` counts those): to exclude it, take the last part of its `path` in `list_sessions` as the `dir_name`.
 
 ## Project Management (Opt-Out)
 
 | User intent | Tool call |
 |-------------|-----------|
-| See available projects | `manage_projects(action: "list")` |
+| See available projects | `manage_projects(action: "list")` -- show the user every row, never a summary |
 | Stop indexing a project | After the warning and the go-ahead below: `manage_projects(action: "exclude", projects: ["<dir_name>", ...])` -- adds to blacklist + **deletes its conversations from the index** |
 | Undo an exclusion | `manage_projects(action: "include", projects: ["<dir_name>", ...])` -- removes from blacklist, next index picks it up. To search it right away, call `index()` too |
 

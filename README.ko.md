@@ -76,4 +76,6 @@ agy mcp add lore npx -y getlore@latest                 # Antigravity CLI
 
 검색 모델 바꾸기, 설정값, 문제 해결, 만든 원리는 [영어 README](README.md)에 있습니다.
 
+Claude가 스킬을 읽고 실제로 어떻게 하는지는 [`evals/`](evals/README.md)(영어)에서 잽니다. 실제로 겪은 상황마다 Claude Code 세션을 띄워 끝까지 시켜 보고, 그 결과도 함께 적어 둡니다.
+
 MIT 라이선스입니다.

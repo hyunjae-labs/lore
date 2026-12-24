@@ -108,6 +108,10 @@ Step-back:         "payment webhook reliability improvement"
 
 If it still does not turn up, say that you did not find it.
 
+## Step 5: Answer
+
+Say when the conversation took place. What was decided then may have changed since: before it goes into a README, a guide or code as something that holds now, check it against the current code.
+
 ## List Sessions (`list_sessions`)
 
 Browse indexed sessions with metadata. Useful for finding a specific session before searching.

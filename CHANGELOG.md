@@ -28,6 +28,7 @@ Every statement was checked against the running program and brought up to date.
 
 - Before Claude removes a project, it tells you that conversations whose transcript is gone cannot be brought back, and waits for your answer.
 - Claude searches at once and asks only when the results belong to different pieces of work.
+- When a decision from a past conversation goes into a README or a guide, Claude gives its date and first checks it against the current code.
 - Requests in Korean such as "저번에" or "색인" also reach lore.
 - If you use [scribe](https://github.com/hyunjae-labs/scribe) too, Claude looks up the rules and decisions in force now in the scribe notes first. lore is for what was said and done in past conversations.
 

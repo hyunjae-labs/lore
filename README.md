@@ -270,6 +270,8 @@ npm test
 
 Retrieval benchmark on a checked-in synthetic corpus (not part of `npm test`): `npm run eval` — see [`evals/retrieval/README.md`](evals/retrieval/README.md).
 
+What Claude does with the skills is measured in [`evals/`](evals/README.md): situations from real use, each played through in a real Claude Code session, with the results.
+
 ## Tech Stack
 
 - [Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk) -- stdio transport
