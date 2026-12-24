@@ -191,7 +191,7 @@ export async function handleIndex(
       status: "already_running",
       ...getIndexProgress(),
       elapsed_ms: Date.now() - progress.startedAt,
-      message: `Indexing in progress: ${progress.sessionsIndexed}/${progress.sessionsTotal} sessions. Use list_sessions or search while waiting.`,
+      message: `Indexing in progress: ${progress.sessionsIndexed}/${progress.sessionsTotal} sessions. Use status to check progress. You can search meanwhile.`,
     });
   }
 
@@ -201,7 +201,7 @@ export async function handleIndex(
   if (!acquireLock(loreDir)) {
     return toolResult({
       status: "locked",
-      message: "Another indexing process is running. Check status with list_sessions.",
+      message: "Another indexing process is running, e.g. the one that starts when a session ends. Try again when it has finished.",
     });
   }
 
@@ -297,7 +297,7 @@ export async function handleIndex(
     status: "started",
     sessions_found: totalSessions,
     projects_found: projectSessions.length,
-    message: `Indexing started for ${totalSessions} sessions across ${projectSessions.length} projects. Use list_sessions to check progress. You can search while indexing proceeds.`,
+    message: `Indexing started for ${totalSessions} sessions across ${projectSessions.length} projects. Use status to check progress. You can search while indexing proceeds.`,
   });
 }
 

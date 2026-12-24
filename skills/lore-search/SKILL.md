@@ -1,29 +1,34 @@
 ---
 name: lore-search
-description: Search past Claude Code, OpenAI Codex CLI and Google Antigravity CLI (agy) conversations using lore MCP. MUST invoke this skill before calling mcp__lore__search — it guides you to clarify the user's intent and formulate effective queries. Trigger when the user asks to find past work, recall previous sessions, or search conversation history. Trigger on phrases like "last time we", "how did we solve", "check previous sessions", "find in history", "did we ever", "remember when", or any reference to past conversations, prior decisions, or previous work sessions. Also trigger on Korean equivalents like references to past work or prior sessions. NOT for git log, reading current files, web search, Notion, or GitHub.
+description: >-
+  Search past Claude Code, OpenAI Codex CLI and Google Antigravity CLI (agy) conversations using lore.
+  MUST invoke this skill before calling lore's search tool. Trigger when the user asks to find past work,
+  recall previous sessions, or search conversation history. Trigger on phrases like "last time we",
+  "how did we solve", "check previous sessions", "find in history", "did we ever", "remember when",
+  Korean "저번에", "지난번에", "전에 했던 거", "그때 어떻게 했지", "기억나?", or any reference to past
+  conversations, prior decisions, or previous work sessions. For the rule or decision in force now, use
+  scribe notes first if installed; use this for what was said or done in a past conversation.
+  NOT for git log, reading current files, web search, Notion, or GitHub.
 ---
 
 # Lore Search
 
 You're searching a hybrid BM25 + semantic index of past Claude Code, OpenAI Codex CLI and Google Antigravity CLI (agy) conversation turns. The index contains multilingual content organized as session chunks with metadata (project, branch, timestamp, model, intent).
 
-Projects come from two sources:
+Projects come from three sources:
 - **Claude Code:** dirName like `-Users-foo-01-projects-my-app` (mirrors `~/.claude/projects/`)
 - **Codex CLI:** dirName like `codex--Users-foo-01-projects-my-app` (grouped by `cwd` from each session's `session_meta` line)
 - **Antigravity CLI (agy):** dirName like `agy--Users-foo-01-projects-my-app` (grouped by each conversation's workspace folder)
 
-Sessions for the same `cwd` are split across the two `dirName`s — search both if you want full coverage, or filter to one to scope by agent.
+Sessions for the same folder are split across up to three `dirName`s. The `project` filter matches any part of a name, so the folder path finds all of them at once.
 
-## Step 1: Clarify Intent Before Searching
+## Step 1: Search First, Ask When Results Diverge
 
-Do not search immediately. The user's request often contains implicit scope that, if clarified, dramatically improves results. Ask about any of these that aren't obvious from context:
+Search right away with what the request and this conversation already tell you: project, time and branch become filters (Step 3). A vague request is still searchable. Ask only when the results point to several different pieces of work and you cannot tell which one the user means; then ask about what separates them (which project, when, which branch).
 
-- **Which project?** If you know the current project, confirm whether to search just this project or across all indexed projects.
-- **When?** Ask if the user remembers roughly when the work happened — convert to `before`/`after` filters.
-- **Which branch?** If relevant to the work context.
-- **How broad?** A single conversation vs. a broad topic across many sessions.
+### Conversational Context Resolution
 
-If the user's intent is already crystal clear (e.g., they name a specific feature and project), skip clarification and search directly.
+When the user references prior context in the current conversation ("that thing", "what we discussed earlier"), resolve pronouns BEFORE formulating queries. You already have the conversation context — use it to make the query standalone.
 
 ## Step 2: Formulate Queries
 
@@ -35,7 +40,7 @@ Every query must serve BOTH retrieval engines simultaneously. BM25 needs exact t
 
 ```
 Bad:  "CircuitBreaker"                          (BM25-only, no semantic signal)
-Bad:  "the part that stops retrying"     (semantic-only, no keyword anchor)
+Bad:  "the part that stops retrying"            (semantic-only, no keyword anchor)
 Good: "CircuitBreaker retry limit HALF_OPEN recovery mechanism"
 ```
 
@@ -50,19 +55,13 @@ Good: "CircuitBreaker retry limit HALF_OPEN recovery mechanism"
 
 ### Multilingual Queries
 
-The index often contains mixed-language content. Generate queries in the user's language AND English, plus code-switching variants when the user works in a non-English language:
+The index often contains mixed-language content. Generate queries in the user's language AND English, plus code-switching variants when the user works in a non-English language, because developers naturally mix languages with technical terms:
 
 ```
-Query A (user's language): "data leakage training validation split"
+Query A (user's language): "데이터 누수 학습 검증 데이터 분리"
 Query B (English):         "data leakage train validation split"
-Query C (code-switching):  "OOF early stopping target leakage fix"
+Query C (code-switching):  "OOF early stopping 타깃 leakage 수정"
 ```
-
-Code-switching variants are especially effective because developers naturally mix languages with technical terms.
-
-### Conversational Context Resolution
-
-When the user references prior context in the current conversation ("that thing", "what we discussed earlier"), resolve pronouns BEFORE formulating queries. You already have the conversation context — use it to make the query standalone.
 
 ### Decompose Complex Questions
 
@@ -77,21 +76,19 @@ Broad questions span multiple sessions. Break into angles and fire ALL in parall
 
 ## Step 3: Search with Scope
 
-Use available filters based on what you learned in Step 1:
-
 | Parameter | Description |
 |-----------|-------------|
 | `query` | Keyword anchors + semantic phrase |
-| `project` | Full project path or `dirName` (e.g., `-Users-foo-my-app` for Claude Code, `codex--Users-foo-my-app` for Codex CLI, `agy--Users-foo-my-app` for Antigravity CLI) — not fuzzy names |
+| `project` | Folder path (`/Users/foo/my-app`), `dirName`, or a part of either (`my-app`). `~` is not expanded: `~/my-app` finds nothing. Leave it out to search all projects |
 | `session` | Specific session UUID |
-| `branch` | Git branch name |
-| `before` | Results before this date (YYYY-MM-DD) |
-| `after` | Results after this date (YYYY-MM-DD) |
+| `branch` | Git branch name, exact match |
+| `before` | Results before this date (YYYY-MM-DD). That day is not included: for "until the 5th" pass the 6th |
+| `after` | Results from this date on (YYYY-MM-DD) |
 | `limit` | 5-10 per query |
 
-**Filtering by agent:** to scope a search to one agent only, pass the corresponding `dirName` to `project` — Claude Code projects have no prefix, Codex projects always start with `codex-`, agy projects with `agy-`. To search several agents for the same folder, fire parallel queries (one per `dirName`) and merge.
+**Filtering by agent:** to scope a search to one agent only, pass `codex--Users-foo-my-app` or `agy--Users-foo-my-app`, or just `codex--` or `agy--` for all its projects. The Claude Code `dirName` has no prefix and matches all three, so for Claude Code only pass `.claude/projects/-Users-foo-my-app`.
 
-Fire 3-5 queries in parallel. Each search takes <20ms — the cost of extra searches is near zero.
+Fire 3-5 queries in parallel. Extra searches cost almost nothing; only the first one takes a few seconds, to load the model.
 
 ## Step 4: Expand and Follow Up
 
@@ -99,12 +96,17 @@ When a result is relevant but truncated (`has_more_before`/`has_more_after` is t
 
 ### Step-Back Fallback
 
-If results are sparse (< 3) or low scores (< 0.5), broaden the query:
+If the results do not answer the question, do not give up after one search. Judge by content, not by `score`: the best hit always scores 1, even when nothing fits.
+
+1. If you used filters, drop them first. The user may misremember the branch, date or project.
+2. Then broaden the query:
 
 ```
 Specific (failed): "checkout_webhook.py line 168 signature fix"
 Step-back:         "payment webhook reliability improvement"
 ```
+
+If it still does not turn up, say that you did not find it.
 
 ## List Sessions (`list_sessions`)
 
@@ -112,17 +114,6 @@ Browse indexed sessions with metadata. Useful for finding a specific session bef
 
 | Param | Type | Description |
 |-------|------|-------------|
-| `project` | string | Filter by project |
+| `project` | string | Filter by project, same matching as in search |
 | `limit` | number | Max sessions to return (default 20, max 100) |
 | `sort` | "recent" / "oldest" | Sort order (default: recent) |
-
-## Anti-Patterns
-
-| Don't | Do Instead |
-|-------|------------|
-| Search without understanding intent | Ask scope questions first |
-| Single broad query | 3-5 parallel targeted queries |
-| Pure natural language | Keywords + semantic |
-| Single language only | Multilingual + code-switching |
-| Fuzzy project names | Full project path |
-| Give up after one search | Step-back to broader query |

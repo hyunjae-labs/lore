@@ -24,7 +24,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
   // search tool
   server.tool(
     "search",
-    "Search through past Claude Code conversations across all projects. Use when the user asks about previous discussions, past decisions, or anything from a prior conversation.",
+    "Search through past Claude Code, OpenAI Codex CLI and Google Antigravity CLI (agy) conversations across all projects. Use when the user asks about previous discussions, past decisions, or anything from a prior conversation.",
     {
       query: z.string(),
       project: z.string().optional().describe("Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."),
@@ -67,10 +67,10 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
 
   server.tool(
     "index",
-    "Index Claude Code sessions for search. No params = index all non-excluded projects. Pass 'project' with a path to index a specific project (even if excluded).",
+    "Index Claude Code, Codex and Antigravity (agy) sessions for search. No params = index all non-excluded projects. Pass 'project' to index a specific project (even if excluded).",
     {
       mode: z.enum(["rebuild", "cancel"]).optional().describe("rebuild: read every transcript on disk again and replace those conversations; conversations whose transcript is gone are kept. cancel: stop running index."),
-      project: z.string().optional().describe("Project path (e.g., '/Users/me/my-app') or dir_name to index a specific project."),
+      project: z.string().optional().describe("dir_name of a project, as manage_projects lists it. A folder path (e.g., '/Users/me/my-app') reaches only its Claude Code project."),
     },
     async (args): Promise<ToolResult> => {
       return handleIndex(db, {
@@ -83,7 +83,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
   // list_sessions tool
   server.tool(
     "list_sessions",
-    "List all indexed Claude Code sessions. Use when the user wants to browse conversation history or find sessions by project/date.",
+    "List all indexed Claude Code, Codex and Antigravity (agy) sessions. Use when the user wants to browse conversation history or find sessions by project/date.",
     {
       project: z.string().optional().describe("Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."),
       limit: z.number().optional(),
@@ -104,7 +104,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     "Manage which projects are indexed. All projects are indexed by default (opt-out model). Use 'list' to see all projects and their status. Use 'exclude' to stop indexing a project and delete its conversations from the index; those whose transcript is gone cannot be indexed again. Use 'include' to undo an exclusion.",
     {
       action: z.enum(["exclude", "include", "list"]),
-      projects: z.array(z.string()).optional().describe("Project paths (e.g., '/Users/me/my-app') or dir_names. Supports batch."),
+      projects: z.array(z.string()).optional().describe("dir_names, as 'list' shows them. A folder path (e.g., '/Users/me/my-app') reaches only its Claude Code project, not the codex- and agy- ones. Supports batch."),
     },
     async (args): Promise<ToolResult> => {
       return handleManageProjects(db, {
