@@ -49,10 +49,10 @@ Do not skip the explanation step. The user needs to understand what's happening.
 | User intent | Tool call |
 |-------------|-----------|
 | See available projects | `manage_projects(action: "list")` |
-| Stop indexing a project | First the warning below, then `manage_projects(action: "exclude", projects: ["<dir_name>"])` -- adds to blacklist + **deletes its conversations from the index** |
+| Stop indexing a project | After the warning and the go-ahead below: `manage_projects(action: "exclude", projects: ["<dir_name>"])` -- adds to blacklist + **deletes its conversations from the index** |
 | Undo an exclusion | `manage_projects(action: "include", projects: ["<dir_name>"])` -- removes from blacklist, next index picks it up. To search it right away, call `index()` too |
 
-**Before the exclude call, write to the user what cannot come back.** Afterwards is too late. Excluding is the only action that deletes conversations. Those whose transcript is gone (Claude Code deletes transcripts after 30 days by default) cannot be indexed again, not even after `include`. The list does not show which ones they are, so write it every time, also when the request is plain.
+**Before the exclude call, write to the user what cannot come back, and ask whether to go on.** Afterwards is too late. Excluding is the only action that deletes conversations. Those whose transcript is gone (Claude Code deletes transcripts after 30 days by default) cannot be indexed again, not even after `include`. The list does not show which ones they are, so do this every time, also when the request is plain.
 
 When the user asks to exclude or include, confirm which project they mean. If ambiguous, show the list first.
 
