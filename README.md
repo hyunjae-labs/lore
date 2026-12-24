@@ -11,7 +11,7 @@ Find anything you've ever discussed -- across all projects, all sessions, any br
 
 [![lore MCP server](https://glama.ai/mcp/servers/hyunjae-labs/lore/badges/card.svg)](https://glama.ai/mcp/servers/hyunjae-labs/lore)
 
-![Conversations of three tools are indexed and searched on your computer, and Claude answers from them](docs/how-en.png)
+**Built with:** TypeScript · MCP over stdio · SQLite + sqlite-vec + FTS5 · ONNX Runtime · hybrid search with RRF
 
 ## Features
 
@@ -150,20 +150,15 @@ lore is built for these conversations. It understands turn boundaries, tool-use 
 
 ## How It Works
 
-```
-~/.claude/projects/*/*.jsonl   ~/.codex/sessions/**/rollout-*.jsonl   ~/.gemini/antigravity-cli/conversations/*.db
-        \                                  |                                  /
-         \                                 |                                 /
-          Parsers (Claude Code + Codex JSONL, agy conversation DBs; skips noise)
-                              |
-          Turn-pair Chunker (groups by logical conversation turns)
-                              |
-          Transformers.js (granite-embedding-97m-multilingual-r2, 384d)
-                              |
-          sqlite-vec + FTS5 (hybrid vector + keyword storage)
-                              |
-          Reciprocal Rank Fusion (combines both signals for ranking)
-```
+<img src="docs/architecture-en.png" width="520" alt="getlore index cuts the conversations of three tools into chunks, embeds them with ONNX Runtime and stores them in SQLite; Claude Code searches through the MCP server">
+
+**Search** runs two ways at once and merges the ranks:
+
+<img src="docs/search-en.png" width="520" alt="the question goes to vector search and to BM25 keyword search with an IDF filter; RRF merges both">
+
+- **Keyword search joins the words with OR** and ranks with BM25. Matches that carry less than 30% of the question's IDF weight are dropped, so a chunk that shares only common words does not crowd the results. On 200 Korean questions with a rare word in them, the right chunk was in the top 10 for 175 before the filter and 189 with it.
+- **RRF merges ranks, not scores**, because cosine distance and BM25 have no common scale.
+- **Without the embedding model** (it cannot be loaded), search answers from keywords alone and says so (`fts_fallback`).
 
 Codex sessions are grouped by `cwd` extracted from each file's `session_meta` line and surfaced as `codex-<path>` virtual projects in the index.
 
@@ -182,7 +177,7 @@ Antigravity CLI conversations are read from each `conversations/<id>.db` file (o
 | `granite-97m-r2` (default) | [`philipp-zettl/granite-embedding-97m-multilingual-r2-ONNX`](https://huggingface.co/philipp-zettl/granite-embedding-97m-multilingual-r2-ONNX) | 2048 tokens | fp32, CLS pooling, no prefixes, 384d, embeds one chunk at a time (~0.1 s/chunk on CPU, ~2 GB RAM while indexing) |
 | `e5-small` | [`Xenova/multilingual-e5-small`](https://huggingface.co/Xenova/multilingual-e5-small) | 512 tokens | q8, mean pooling, `query: ` / `passage: ` prefixes, 384d. Used by lore 0.3.x and earlier |
 
-Chunks are up to ~1000 estimated tokens. e5-small only reads the first 512 tokens, so most long chunks were cut off; granite reads the whole chunk. On a real 18.6k-chunk history, granite found the right chunk first 59% of the time vs. 50% for e5-small (top-5: 82% vs. 68%).
+Chunks are up to ~1000 estimated tokens. e5-small only reads the first 512 tokens, so most long chunks were cut off; granite reads the whole chunk. On 6,000 chunks of a real history and 34 hand-written questions, the right conversation came first 59% of the time with granite and 50% with e5-small (top 5: 82% and 68%; November 2026).
 
 **Choosing a model:** set `LORE_EMBED_MODEL=<preset>` or `"embedding_model": "<preset>"` in `~/.lore/config.json` (the env var wins).
 
@@ -230,10 +225,10 @@ Measured on Apple Silicon (M-series):
 | Metric | Value |
 |--------|-------|
 | Search latency | 20-30ms |
-| Index speed | ~10 sessions/sec |
+| Index speed | ~0.1 s per chunk (granite on CPU) |
 | First search (cold model load) | ~5s |
-| DB size | ~0.1MB per 10 sessions |
-| Model size (downloaded once) | ~600MB (granite fp32), ~112MB (e5-small) |
+| DB size | ~7 MB per 1,000 chunks (text, vectors and keyword index) |
+| Model size (downloaded once) | ~400MB (granite fp32), ~112MB (e5-small) |
 
 </details>
 
