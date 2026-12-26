@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod/v3";
 import { getDb } from "./db/index.js";
 import { CONFIG } from "./config.js";
+import { embedInOwnProcess } from "./embedder/index.js";
 import { handleSearch } from "./tools/search.js";
 import { handleGetContext } from "./tools/get-context.js";
 import { handleIndex } from "./tools/index-tool.js";
@@ -14,6 +15,7 @@ import { handleManageProjects } from "./tools/manage-projects.js";
 type ToolResult = any;
 
 export async function startServer(version: string = "0.0.0"): Promise<void> {
+  embedInOwnProcess();
   const db = getDb(CONFIG.dbPath);
 
   const server = new McpServer({

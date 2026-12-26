@@ -7,6 +7,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.7] - 2026-12-26
+
+**A session that has searched gives the memory of the search model back.**
+
+### What was wrong
+
+The first search in a session loads the search model. It stayed in memory until the session was closed, 0.8 GB or more for each session that had searched once. With several sessions open for days, that added up to several gigabytes.
+
+### How it is fixed
+
+- The model now runs in a process of its own. When nothing has been searched or indexed for 5 minutes, that process ends and its memory is free again. In a measurement on a Mac, lore went from 1.8 GB back to under 0.1 GB.
+- The next search loads the model again, as the first one in a session does. The results are the same as before.
+
+### How to update
+
+Restart the sessions that are open. If a session still runs an older version after that, run `claude plugin marketplace update` and then `claude plugin update lore@clauder` in a terminal.
+
 ## [0.5.6] - 2026-12-24
 
 **New conversations are indexed when a session ends, on a slow or busy computer too.**

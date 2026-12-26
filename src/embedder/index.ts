@@ -1,13 +1,16 @@
-import { pipeline, type FeatureExtractionPipeline } from "@huggingface/transformers";
+import type { FeatureExtractionPipeline } from "@huggingface/transformers";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { EMBEDDING_PRESETS, LEGACY_EMBEDDING_MODEL, type EmbeddingPreset } from "../config.js";
+import { EmbedderProcess } from "./client.js";
 
 // One pipeline per preset, created lazily and shared.
 const initPromises = new Map<string, Promise<FeatureExtractionPipeline>>();
 
 async function createPipeline(preset: EmbeddingPreset, device: string): Promise<FeatureExtractionPipeline> {
+  // Loaded here so that the MCP server, which embeds in another process, never loads it
+  const { pipeline } = await import("@huggingface/transformers");
   // Cast keeps tsc from expanding pipeline()'s huge overload union (TS2590)
   const p = (await (pipeline as any)("feature-extraction", preset.modelId, {
     dtype: preset.dtype,
@@ -123,6 +126,16 @@ export interface Embedder {
   embedBatch(texts: string[], onProgress?: (done: number) => void): Promise<Float32Array[]>;
 }
 
+let embedderProcess: EmbedderProcess | null = null;
+
+/**
+ * From now on getEmbedder() runs the model in a process of its own, which ends
+ * when it is not used. For the MCP server; the CLI commands end by themselves.
+ */
+export function embedInOwnProcess(): void {
+  embedderProcess ??= new EmbedderProcess(new URL("./process.js", import.meta.url));
+}
+
 /**
  * Returns an embedder for the given preset. Inputs are embedded as given:
  * callers are responsible for adding the preset's query/passage prefix.
@@ -130,6 +143,8 @@ export interface Embedder {
 export async function getEmbedder(
   preset: EmbeddingPreset = EMBEDDING_PRESETS[LEGACY_EMBEDDING_MODEL]
 ): Promise<Embedder> {
+  if (embedderProcess) return embedderProcess.getEmbedder(preset);
+
   const pipe = await initPipeline(preset);
   const opts = { pooling: preset.pooling, normalize: true } as const;
 
