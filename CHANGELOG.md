@@ -17,8 +17,13 @@ The first search in a session loads the search model. It stayed in memory until 
 
 ### How it is fixed
 
-- The model now runs in a process of its own. When nothing has been searched or indexed for 5 minutes, that process ends and its memory is free again. In a measurement on a Mac, lore went from 1.8 GB back to under 0.1 GB.
+- The model now runs in a process of its own. When nothing has been searched or indexed for 5 minutes, that process ends and its memory is free again. In a measurement on a Mac, lore went from 1.8 GB back to about 0.1 GB.
 - The next search loads the model again, as the first one in a session does. The results are the same as before.
+- If that process ends by itself or stops answering for 2 minutes, lore starts a new one and sends the request again.
+
+### Also fixed
+
+- When a session was closed while the search model was still being downloaded, the file stayed incomplete and every later search used keywords only. lore now removes such a file and downloads it again.
 
 ### How to update
 

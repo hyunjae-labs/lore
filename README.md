@@ -227,7 +227,7 @@ Measured on Apple Silicon (M-series):
 | Search latency | 20-30ms |
 | Index speed | ~0.1 s per chunk (granite on CPU) |
 | First search, or the first after a pause (model load) | 1-5s |
-| Memory per open session | under 0.1 GB; up to 2 GB while the search model is loaded; it is unloaded after 5 minutes without a search or an index run |
+| Memory per open session | about 0.1 GB; up to 2 GB while the search model is loaded; it is unloaded after 5 minutes without a search or an index run |
 | DB size | ~7 MB per 1,000 chunks (text, vectors and keyword index) |
 | Model size (downloaded once) | ~400MB (granite fp32), ~112MB (e5-small) |
 

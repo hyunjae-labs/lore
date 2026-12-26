@@ -1,5 +1,5 @@
 import type { FeatureExtractionPipeline } from "@huggingface/transformers";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { EMBEDDING_PRESETS, LEGACY_EMBEDDING_MODEL, type EmbeddingPreset } from "../config.js";
@@ -8,14 +8,42 @@ import { EmbedderProcess } from "./client.js";
 // One pipeline per preset, created lazily and shared.
 const initPromises = new Map<string, Promise<FeatureExtractionPipeline>>();
 
+/**
+ * A download that was cut off leaves a short file in the model cache, and every
+ * later load fails on it. Removes the cached model so that it is downloaded
+ * again, unless a file is so new that another session may still be writing it.
+ */
+export function removeCutOffModel(modelDir: string): boolean {
+  if (!existsSync(modelDir)) return false;
+  const files = readdirSync(modelDir, { recursive: true, encoding: "utf-8" }).map((name) => statSync(join(modelDir, name)));
+  if (files.some((file) => file.isFile() && file.mtimeMs > Date.now() - 60_000)) return false;
+  rmSync(modelDir, { recursive: true, force: true });
+  return true;
+}
+
+/** The errors for a JSON file and for a model file that end too early. */
+function isCutOff(err: unknown): boolean {
+  return err instanceof Error && (err.name === "SyntaxError" || /protobuf parsing failed/i.test(err.message));
+}
+
+/** The cached model was cut off and is removed: a new process downloads it again. */
+export class CutOffModelError extends Error {
+  constructor() {
+    super("The download of the search model was cut off earlier. It is downloaded again on the next run.");
+  }
+}
+
 async function createPipeline(preset: EmbeddingPreset, device: string): Promise<FeatureExtractionPipeline> {
   // Loaded here so that the MCP server, which embeds in another process, never loads it
-  const { pipeline } = await import("@huggingface/transformers");
+  const { env, pipeline } = await import("@huggingface/transformers");
   // Cast keeps tsc from expanding pipeline()'s huge overload union (TS2590)
-  const p = (await (pipeline as any)("feature-extraction", preset.modelId, {
-    dtype: preset.dtype,
-    device,
-  })) as FeatureExtractionPipeline;
+  const load = (): Promise<FeatureExtractionPipeline> =>
+    (pipeline as any)("feature-extraction", preset.modelId, { dtype: preset.dtype, device });
+  const p = await load().catch((err) => {
+    if (!isCutOff(err) || !env.cacheDir || !removeCutOffModel(join(env.cacheDir, preset.modelId))) throw err;
+    // Not loaded again here: after a failed load, transformers.js fails every later one in this process
+    throw new CutOffModelError();
+  });
   // Tokenizer truncation length. For e5-small this matches its own config (512).
   // The granite tokenizer config allows 32768 tokens; capping at 2048 keeps
   // memory and time per chunk bounded.

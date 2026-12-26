@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fork, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { EMBEDDING_PRESETS } from "../src/config.js";
 import { EmbedderProcess } from "../src/embedder/client.js";
+import { removeCutOffModel } from "../src/embedder/index.js";
 
 const preset = EMBEDDING_PRESETS["e5-small"];
 const fake = pathToFileURL(join(import.meta.dirname, "helpers", "fake-embedder-process.mjs"));
@@ -21,6 +22,12 @@ function alive(pid: number): boolean {
   }
 }
 const ended = (pid: number) => vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 5000 });
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "lore-embedder-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10 })); // Windows keeps files of an ending process
 
 describe("EmbedderProcess", () => {
   it("uses one process while it is needed, ends it at rest and starts a new one", async () => {
@@ -51,11 +58,36 @@ describe("EmbedderProcess", () => {
     expect(progress).toEqual([1, 2, 3]);
   });
 
-  it("fails the request when the model or the process fails, and recovers", async () => {
-    const embedder = await new EmbedderProcess(fake, 50).getEmbedder(preset);
-    await expect(embedder.embed("fail")).rejects.toThrow("no model");
+  it("sends what was waiting to a new process when one ends by itself", async () => {
+    const embedder = await new EmbedderProcess(fake, 200).getEmbedder(preset);
+    const [before] = await embedder.embed("a");
+    const [first, second] = await Promise.all([embedder.embed("slow"), embedder.embed(`crash:${join(dir, "once")}`)]);
+    expect(first[0]).not.toBe(before);
+    expect(second[0]).toBe(first[0]);
+  });
+
+  it("replaces a process that no longer answers", async () => {
+    const embedder = await new EmbedderProcess(fake, 200, 300).getEmbedder(preset);
+    const [before] = await embedder.embed("a");
+    const [after] = await embedder.embed(`hang:${join(dir, "once")}`);
+    expect(after).not.toBe(before);
+    expect(alive(before)).toBe(false);
+  });
+
+  it("gives up after the second time, and answers the next request", async () => {
+    const embedder = await new EmbedderProcess(fake, 200, 300).getEmbedder(preset);
     await expect(embedder.embed("crash")).rejects.toThrow("code 3");
     expect((await embedder.embed("a"))[0]).toBeGreaterThan(0);
+  });
+
+  it("passes on an error of the model", async () => {
+    const embedder = await new EmbedderProcess(fake, 50).getEmbedder(preset);
+    await expect(embedder.embed("fail")).rejects.toThrow("no model");
+  });
+
+  it("sets no limit for loading a model, which may download it first", async () => {
+    const slow = new EmbedderProcess(fake, 50, 100).getEmbedder({ ...preset, name: "slow-to-load" });
+    await expect(slow).resolves.toBeDefined();
   });
 
   it("rejects getEmbedder when the process cannot start", async () => {
@@ -64,25 +96,65 @@ describe("EmbedderProcess", () => {
   });
 });
 
-// Runs the built program (CI builds before it tests)
-const dist = join(import.meta.dirname, "..", "dist", "index.js");
+describe("removeCutOffModel", () => {
+  const model = () => {
+    const modelDir = join(dir, "org", "model");
+    mkdirSync(join(modelDir, "onnx"), { recursive: true });
+    writeFileSync(join(modelDir, "onnx", "model.onnx"), "short");
+    return modelDir;
+  };
 
-describe.skipIf(!process.env.CI && !existsSync(dist))("MCP server", () => {
+  it("removes the cached model so that it is downloaded again", () => {
+    const modelDir = model();
+    const old = new Date(Date.now() - 5 * 60_000);
+    utimesSync(join(modelDir, "onnx", "model.onnx"), old, old);
+    expect(removeCutOffModel(modelDir)).toBe(true);
+    expect(existsSync(modelDir)).toBe(false);
+  });
+
+  it("leaves a model that another session may still be downloading", () => {
+    const modelDir = model();
+    expect(removeCutOffModel(modelDir)).toBe(false);
+    expect(existsSync(join(modelDir, "onnx", "model.onnx"))).toBe(true);
+  });
+
+  it("does nothing without a cached model", () => {
+    expect(removeCutOffModel(join(dir, "none"))).toBe(false);
+  });
+});
+
+// Runs the built program (CI builds before it tests)
+const dist = join(import.meta.dirname, "..", "dist");
+
+describe.skipIf(!process.env.CI && !existsSync(dist))("the built program", () => {
   const childrenOf = (pid: number) =>
     new Promise<string>((resolve) => {
       let out = "";
-      const ps = spawn("ps", ["-A", "-o", "pid=,ppid=,command="]);
+      const ps =
+        process.platform === "win32"
+          ? spawn("powershell", ["-NoProfile", "-Command",
+              'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)" }'])
+          : spawn("ps", ["-A", "-o", "pid=,ppid=,command="]);
       ps.stdout.on("data", (data) => (out += data));
       ps.on("close", () =>
         resolve(out.split("\n").filter((line) => line.trim().split(/\s+/)[1] === String(pid)).join("\n")));
     });
 
-  it.skipIf(process.platform === "win32")("searches with the model in a process of its own, which ends with the server", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "lore-server-"));
+  it("ends the embedding process after an error, since loading would fail in it from then on", async () => {
+    const child = fork(join(dist, "embedder", "process.js"), { serialization: "advanced" });
+    const replies: unknown[] = [];
+    child.on("message", (reply) => replies.push(reply));
+    const exit = new Promise((resolve) => child.on("exit", resolve));
+    child.send({ id: 1, preset: "no such model", texts: [] });
+    await exit;
+    expect(replies).toEqual([{ id: 1, error: expect.stringContaining("no such model") }]);
+  }, 20_000);
+
+  it("searches with the model in a process of its own, which ends with the server", async () => {
     const client = new Client({ name: "test", version: "0" });
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [dist],
+      args: [join(dist, "index.js")],
       env: { ...process.env, LORE_DIR: dir, LORE_DB: join(dir, "lore.db"), LORE_EMBED_MODEL: "e5-small" } as Record<string, string>,
     });
     try {
@@ -100,7 +172,6 @@ describe.skipIf(!process.env.CI && !existsSync(dist))("MCP server", () => {
       await ended(Number(child.trim().split(/\s+/)[0]));
     } finally {
       await client.close();
-      rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
 });
