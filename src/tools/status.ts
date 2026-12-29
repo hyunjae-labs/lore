@@ -39,7 +39,7 @@ export async function handleStatus(
             : "calculating...";
           return {
             status: "running",
-            progress: `${progress.sessionsIndexed}/${progress.sessionsTotal} sessions`,
+            progress: `${progress.sessionsIndexed + progress.sessionsSkipped}/${progress.sessionsTotal} sessions`,
             current_project: progress.currentProject,
             current_session: progress.currentSessionTotal > 0
               ? `embedding ${progress.currentSessionChunks}/${progress.currentSessionTotal} chunks`

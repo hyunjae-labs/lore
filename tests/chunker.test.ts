@@ -274,3 +274,31 @@ describe("chunkTurns", () => {
     expect(chunks[0].content).toContain("Recursion is when a function calls itself.");
   });
 });
+
+describe("chunk size", () => {
+  const text = (chunks: { content: string }[]) => chunks.map((c) => c.content).join("").replace(/\s/g, "");
+  const chunk = (assistantText: string) => chunkTurns([{ userText: "q", assistantText, timestamp: "T", turnIndex: 0 }], 100, 10);
+
+  it.each([
+    ["lines without blank lines", Array.from({ length: 500 }, (_, i) => `log line number ${i}`).join("\n")],
+    ["one long line of words", "several words in a row ".repeat(300)],
+    ["one long line without spaces", "x".repeat(5000)],
+    ["Korean without spaces", "가나다라".repeat(500)],
+    ["characters of two units", "😀".repeat(1501)],
+  ])("stays within the limit for %s, and nothing is lost", (_what, long) => {
+    const chunks = chunk(long);
+    expect(Math.max(...chunks.map((c) => c.tokenCount))).toBeLessThanOrEqual(100);
+    expect(text(chunks)).toBe(text([{ content: `User: q\n\nAssistant: ${long}` }]));
+    for (const c of chunks) expect(c.content.isWellFormed()).toBe(true);
+  });
+
+  it("a run of short turns starts a new chunk when the last one is full", () => {
+    const turns = Array.from({ length: 100 }, (_, i) => ({ userText: `question ${i}`, assistantText: "yes", timestamp: `T${i}`, turnIndex: i }));
+    const chunks = chunkTurns(turns, 100, 50);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(Math.max(...chunks.map((c) => c.tokenCount))).toBeLessThanOrEqual(100);
+    expect(chunks[1].turnStart).toBe(chunks[0].turnEnd + 1);
+    expect(chunks[1].timestamp).toBe(`T${chunks[1].turnStart}`);
+    expect(chunks.at(-1)!.turnEnd).toBe(99);
+  });
+});

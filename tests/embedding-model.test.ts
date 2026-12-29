@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import { SCHEMA_SQL, VEC_TABLE_SQL } from "../src/db/schema.js";
 import {
+  CONFIG,
   EMBEDDING_PRESETS,
   DEFAULT_EMBEDDING_MODEL,
   LEGACY_EMBEDDING_MODEL,
@@ -169,5 +170,34 @@ describe("getDbEmbeddingPreset", () => {
     const db = makeDb();
     setMeta(db, META_EMBEDDING_MODEL, "future-model");
     expect(() => getDbEmbeddingPreset(db)).toThrow(/unknown embedding model "future-model"/);
+  });
+});
+
+describe("the database path", () => {
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "lore-home-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("LORE_DB", undefined);
+    vi.stubEnv("LORE_DIR", join(home, "data"));
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("is in LORE_DIR", () => {
+    expect(CONFIG.dbPath).toBe(join(home, "data", "lore.db"));
+  });
+
+  it("stays where an earlier version put it", () => {
+    mkdirSync(join(home, ".lore"));
+    writeFileSync(join(home, ".lore", "lore.db"), "");
+    expect(CONFIG.dbPath).toBe(join(home, ".lore", "lore.db"));
+
+    mkdirSync(join(home, "data"));
+    writeFileSync(join(home, "data", "lore.db"), "");
+    expect(CONFIG.dbPath).toBe(join(home, "data", "lore.db"));
   });
 });

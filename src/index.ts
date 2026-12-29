@@ -66,10 +66,12 @@ if (args[0] === "index") {
   const { handleIndex, waitForIndexComplete, getIndexProgress } = await import("./tools/index-tool.js");
 
   const db = getDb(CONFIG.dbPath);
-  const result = await handleIndex(db, { mode, project });
-
-  const resultData = JSON.parse(result.content[0].text);
+  const resultData = await handleIndex(db, { mode, project }).then(
+    (result) => JSON.parse(result.content[0].text),
+    (err) => ({ status: "error", message: err instanceof Error ? err.message : String(err) }),
+  );
   console.error(`lore: ${resultData.message || resultData.status}`);
+  let exitCode = resultData.status === "started" || resultData.status === "ok" ? 0 : 1;
 
   if (resultData.status === "started") {
     // Wait for the whole run (the default 60 s limit made the CLI, and the
@@ -77,20 +79,31 @@ if (args[0] === "index") {
     await waitForIndexComplete(Number.POSITIVE_INFINITY);
     const final = getIndexProgress();
     console.error(`lore: done — ${final.sessionsIndexed} indexed, ${final.sessionsSkipped} skipped, ${final.chunksCreated} chunks`);
-    if (final.error) console.error(`lore: ${final.error}`);
+    if (final.error) {
+      console.error(`lore: ${final.error}`);
+      exitCode = 1;
+    }
   }
 
   closeDb();
-  process.exitCode = 0;
+  process.exitCode = exitCode;
 }
 
 if (args[0] === "reembed") {
   cliCommand = true;
-  const { EMBEDDING_PRESETS, isEmbeddingPreset, resolveRequestedEmbeddingModel } = await import("./config.js");
+  const { EMBEDDING_PRESETS, isEmbeddingPreset, loadUserConfig, resolveRequestedEmbeddingModel } = await import("./config.js");
   const modelIdx = args.indexOf("--model");
   if (modelIdx !== -1 && !args[modelIdx + 1]) {
     console.error(`Usage: getlore reembed [--model <${Object.keys(EMBEDDING_PRESETS).join("|")}>]`);
     process.exit(1);
+  }
+  if (modelIdx === -1) {
+    try {
+      loadUserConfig(); // embedding_model may be in it: do not take the default for hours of work
+    } catch (err) {
+      console.error(`lore: ${err instanceof Error ? err.message : err}`);
+      process.exit(1);
+    }
   }
   const model = modelIdx !== -1 ? args[modelIdx + 1] : resolveRequestedEmbeddingModel();
   if (!isEmbeddingPreset(model)) {

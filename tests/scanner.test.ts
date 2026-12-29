@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -290,4 +290,17 @@ describe("scanCodexProjectsAndSessions", () => {
       "rollout-2026-02-01T12-00-00-aaa-bbb-ccc-ddd-eee"
     );
   });
+});
+
+it("puts Codex folders with the same dirName into one project", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lore-codex-"));
+  try {
+    for (const [i, cwd] of ["/w/my-app", "/w/my_app"].entries()) {
+      writeFileSync(join(dir, `rollout-${i}.jsonl`), JSON.stringify({ type: "session_meta", payload: { cwd } }) + "\n");
+    }
+    const found = scanCodexProjectsAndSessions(dir);
+    expect(found.map(({ project, sessions }) => [project.dirName, sessions.length])).toEqual([["codex--w-my-app", 2]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

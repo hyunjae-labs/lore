@@ -32,9 +32,9 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
       project: z.string().optional().describe("Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."),
       session: z.string().optional().describe("session_id of one conversation, as list_sessions and search results show it."),
       branch: z.string().optional(),
-      after: z.string().optional(),
-      before: z.string().optional(),
-      limit: z.number().optional(),
+      after: z.string().optional().describe("Date (2026-01-31, from midnight UTC) or time with its zone (2026-01-31T09:00:00+09:00)."),
+      before: z.string().optional().describe("Same format as after. A date alone does not include that day."),
+      limit: z.number().int().positive().optional(),
     },
     async (args): Promise<ToolResult> => {
       return handleSearch(db, {
@@ -54,9 +54,9 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     "get_context",
     "Retrieve more conversation context around a specific search result. Use ONLY after calling search, when you need to see what was discussed before or after a result.",
     {
-      chunk_id: z.number(),
+      chunk_id: z.number().int().positive(),
       direction: z.enum(["before", "after", "both"]).optional(),
-      count: z.number().optional(),
+      count: z.number().int().positive().optional(),
     },
     async (args): Promise<ToolResult> => {
       return handleGetContext(db, {
@@ -88,7 +88,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     "List all indexed Claude Code, Codex and Antigravity (agy) sessions. Use when the user wants to browse conversation history or find sessions by project/date.",
     {
       project: z.string().optional().describe("Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."),
-      limit: z.number().optional(),
+      limit: z.number().int().positive().optional(),
       sort: z.enum(["recent", "oldest"]).optional(),
     },
     async (args): Promise<ToolResult> => {

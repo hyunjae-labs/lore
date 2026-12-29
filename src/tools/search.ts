@@ -64,6 +64,20 @@ function formatResult(r: SearchResult): FormattedResult {
 }
 
 
+const DATE_FORMAT = /^\d{4}-\d{2}(-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?)?$/;
+
+/**
+ * A date filter as the UTC form that timestamps are stored in: they are compared as
+ * text. Without a time zone it is UTC. Null when it is not a date.
+ */
+function toUtc(value: string): string | null {
+  const text = value.trim().toUpperCase().replace(" ", "T");
+  if (!DATE_FORMAT.test(text)) return null;
+  const hasZone = !text.includes("T") || /(Z|[+-]\d{2}:?\d{2})$/.test(text);
+  const ms = Date.parse(hasZone ? text : text + "Z");
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+}
+
 export async function handleSearch(
   db: Database.Database,
   params: SearchParams
@@ -73,6 +87,14 @@ export async function handleSearch(
   // 1. Validate query
   if (!params.query || params.query.trim().length === 0) {
     return toolError("query parameter is required and must be non-empty");
+  }
+
+  const after = params.after ? toUtc(params.after) : undefined;
+  const before = params.before ? toUtc(params.before) : undefined;
+  if (after === null || before === null) {
+    return toolError(
+      `${after === null ? "after" : "before"} must be a date such as 2026-01-31 or 2026-01-31T09:00:00+09:00`
+    );
   }
 
   // 2. Clamp limit
@@ -107,8 +129,8 @@ export async function handleSearch(
     projectName: params.project,
     sessionId: params.session,
     branch: params.branch,
-    after: params.after,
-    before: params.before,
+    after,
+    before,
   });
 
   // 6. Format results

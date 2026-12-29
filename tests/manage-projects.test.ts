@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
@@ -344,4 +344,22 @@ describe("manage_projects", () => {
     expect(inc.included).toEqual(["agy--Users-test-web-app"]);
     db.close();
   });
+});
+
+it("excludes a project by a folder path with a space", async () => {
+  mkdirSync(join(projectsDir, "-Users-test-my-app"));
+  const db = makeDb();
+  const response = await handleManageProjects(db, { action: "exclude", projects: ["/Users/test/my app"] });
+  expect(JSON.parse(response.content[0].text).excluded).toEqual(["-Users-test-my-app"]);
+  db.close();
+});
+
+it("does not overwrite a config.json that cannot be read", async () => {
+  const path = join(loreDir, "config.json");
+  const broken = '{ "excluded_projects": ["-Users-test-beta"], }';
+  writeFileSync(path, broken);
+  const db = makeDb();
+  await expect(handleManageProjects(db, { action: "exclude", projects: ["-Users-test-alpha"] })).rejects.toThrow(/config\.json/);
+  expect(readFileSync(path, "utf-8")).toBe(broken);
+  db.close();
 });

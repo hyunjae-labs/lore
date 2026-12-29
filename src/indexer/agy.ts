@@ -233,7 +233,7 @@ function toBuffers(row: Row): Row {
  * - Otherwise the main file holds everything. A read-only connection would
  *   create empty -wal/-shm files next to it, so the file is opened with
  *   SQLite's `immutable=1` URI through node:sqlite (Node >= 22.5), which
- *   creates nothing. On older Node, a temporary copy is read instead.
+ *   creates nothing. Where that does not work, a temporary copy is read instead.
  */
 export function withAgyDb<T>(dbPath: string, fn: (db: AgyDbReader) => T): T {
   if (!existsSync(dbPath)) throw new Error(`not found: ${dbPath}`);
@@ -253,11 +253,17 @@ export function withAgyDb<T>(dbPath: string, fn: (db: AgyDbReader) => T): T {
     const url = pathToFileURL(dbPath);
     url.searchParams.set("mode", "ro");
     url.searchParams.set("immutable", "1");
-    const db = new sqlite.DatabaseSync(url, { readOnly: true });
+    let db: InstanceType<NodeSqlite["DatabaseSync"]> | undefined;
     try {
-      return fn({ all: (sql, ...params) => db.prepare(sql).all(...params).map(toBuffers) });
-    } finally {
-      db.close();
+      db = new sqlite.DatabaseSync(url, { readOnly: true });
+    } catch { /* e.g. Node 22.13 takes no URL here: read a copy */ }
+    if (db) {
+      const opened = db;
+      try {
+        return fn({ all: (sql, ...params) => opened.prepare(sql).all(...params).map(toBuffers) });
+      } finally {
+        opened.close();
+      }
     }
   }
 
@@ -404,7 +410,8 @@ export function scanAgyProjectsAndSessions(agyDir: string): Array<{
 
   const summaries = readAgySummaries(agyDir);
   if (!summaries) return [];
-  const byWorkspace = new Map<string, SessionInfo[]>();
+  // By dirName, not by folder: /w/my-app and /w/my_app are one project in the index
+  const byDirName = new Map<string, SessionInfo[]>();
 
   for (const file of files) {
     const conversationId = basename(file, ".db");
@@ -413,8 +420,8 @@ export function scanAgyProjectsAndSessions(agyDir: string): Array<{
     const fullPath = join(convDir, file);
     const stat = fileSizeAndMtime(fullPath);
     if (!stat) continue;
-    const workspace = summary.workspace ?? "__unknown__";
-    const list = byWorkspace.get(workspace) ?? [];
+    const dirName = "agy-" + pathToDirName(summary.workspace ?? "__unknown__");
+    const list = byDirName.get(dirName) ?? [];
     list.push({
       sessionId: conversationId,
       jsonlPath: fullPath,
@@ -422,11 +429,10 @@ export function scanAgyProjectsAndSessions(agyDir: string): Array<{
       mtime: stat.mtime,
       format: "agy",
     });
-    byWorkspace.set(workspace, list);
+    byDirName.set(dirName, list);
   }
 
-  return Array.from(byWorkspace.entries()).map(([workspace, sessions]) => {
-    const dirName = "agy-" + pathToDirName(workspace);
+  return Array.from(byDirName.entries()).map(([dirName, sessions]) => {
     const virtualPath = join(convDir, dirName);
     return {
       project: { dirName, dirPath: virtualPath, name: virtualPath },

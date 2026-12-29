@@ -160,15 +160,15 @@ export function scanCodexProjectsAndSessions(codexSessionsDir: string): Array<{
   const files = findCodexFiles(codexSessionsDir);
   if (files.length === 0) return [];
 
-  const byCwd = new Map<string, string[]>();
+  // By dirName, not by cwd: /w/my-app and /w/my_app are one project in the index
+  const byDirName = new Map<string, string[]>();
   for (const filePath of files) {
-    const cwd = extractCodexCwd(filePath) ?? "__unknown__";
-    if (!byCwd.has(cwd)) byCwd.set(cwd, []);
-    byCwd.get(cwd)!.push(filePath);
+    const dirName = "codex-" + pathToDirName(extractCodexCwd(filePath) ?? "__unknown__");
+    if (!byDirName.has(dirName)) byDirName.set(dirName, []);
+    byDirName.get(dirName)!.push(filePath);
   }
 
-  return Array.from(byCwd.entries()).map(([cwd, filePaths]) => {
-    const dirName = "codex-" + pathToDirName(cwd);
+  return Array.from(byDirName.entries()).map(([dirName, filePaths]) => {
     const virtualPath = join(codexSessionsDir, dirName);
 
     const project: ProjectInfo = {

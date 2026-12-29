@@ -196,7 +196,7 @@ getlore reembed --model granite-97m-r2   # or name it explicitly
 2. Builds the new vectors in a staging table, printing progress and ETA. Search keeps working with the old model meanwhile; indexing is locked out.
 3. Swaps the new vectors in and records the new model in one transaction.
 
-If it is interrupted, the old index stays in place; run the same command again and it resumes where it stopped. With granite on CPU, expect roughly 0.1 s per chunk (about 35 minutes for 18k chunks).
+If it is interrupted, the old index stays in place; run the same command again and it resumes where it stopped, with a new backup in place of the last one. With granite on CPU, expect roughly 0.1 s per chunk (about 35 minutes for 18k chunks).
 
 <details>
 <summary><strong>Configuration</strong></summary>
@@ -206,7 +206,7 @@ If it is interrupted, the old index stays in place; run the same command again a
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LORE_DIR` | `~/.lore` | Data directory |
-| `LORE_DB` | `~/.lore/lore.db` | Database path |
+| `LORE_DB` | `lore.db` in `LORE_DIR` | Database path. An existing `~/.lore/lore.db` stays in use until `LORE_DIR` has its own |
 | `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Claude Code transcripts location |
 | `CODEX_SESSIONS_DIR` | `~/.codex/sessions` | OpenAI Codex CLI rollouts location |
 | `AGY_DIR` | `~/.gemini/antigravity-cli` | Google Antigravity CLI data directory (contains `conversations/`) |

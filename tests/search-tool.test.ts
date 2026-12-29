@@ -376,3 +376,34 @@ describe("handleSearch", () => {
     }
   });
 });
+
+describe("date filters", () => {
+  const search = async (filter: { after?: string; before?: string }) => {
+    const db = makeDb();
+    try {
+      seedIndexedSession(db, {
+        projectDirName: "-p", projectName: "p", projectPath: "/p", sessionUuid: "s",
+        chunkContent: "redis cache", embedding: new Float32Array(384).fill(0.1), timestamp: "2026-03-28T20:00:00.000Z",
+      });
+      return JSON.parse((await handleSearch(db, { query: "redis cache", ...filter })).content[0].text);
+    } finally {
+      db.close();
+    }
+  };
+
+  it.each([
+    [{ after: "2026-03-29T00:00:00+09:00" }, 1], // 15:00 UTC on the 28th
+    [{ before: "2026-03-29T04:00:00+09:00" }, 0], // 19:00 UTC on the 28th
+    [{ after: "2026-03-28" }, 1],
+    [{ after: "2026-03-29" }, 0],
+    [{ before: "2026-03-28" }, 0],
+    [{ after: "2026-03-28T19:00", before: "2026-03-28 21:00:00" }, 1], // UTC
+  ])("%j finds %i", async (filter, count) => {
+    expect((await search(filter)).result_count).toBe(count);
+  });
+
+  it.each(["yesterday", "March 28", "2026-13-01"])("%s is an error", async (value) => {
+    expect((await search({ after: value })).error).toContain("after must be a date");
+    expect((await search({ before: value })).error).toContain("before must be a date");
+  });
+});

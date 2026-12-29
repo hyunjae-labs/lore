@@ -70,6 +70,10 @@ export function extractTextContent(type: string, message: any): string {
   return parts.join("\n\n");
 }
 
+/** Context that Codex itself writes as user text: AGENTS.md and the environment. */
+const CODEX_CONTEXT =
+  /^\s*(?:# AGENTS\.md instructions\b[\s\S]*<\/INSTRUCTIONS>|<(environment_context|user_instructions)>[\s\S]*<\/\1>)\s*$/;
+
 /** Parse a Codex CLI JSONL line. Returns null for non-message lines or empty content. */
 export function parseCodexLine(line: string): ParsedRecord | null {
   let obj: any;
@@ -91,7 +95,7 @@ export function parseCodexLine(line: string): ParsedRecord | null {
   const text = content
     .filter((b: any) => b.type === "input_text" || b.type === "output_text")
     .map((b: any) => (b.text as string) || "")
-    .filter(Boolean)
+    .filter((t: string) => t && !(payload.role === "user" && CODEX_CONTEXT.test(t)))
     .join("\n\n");
 
   if (!text) return null;

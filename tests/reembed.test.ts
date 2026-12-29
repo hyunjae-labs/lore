@@ -7,7 +7,7 @@ import * as sqliteVec from "sqlite-vec";
 import { SCHEMA_SQL, VEC_TABLE_SQL, FTS_TABLE_SQL } from "../src/db/schema.js";
 import { EMBEDDING_PRESETS, type EmbeddingPreset } from "../src/config.js";
 import { getMeta, setMeta, META_EMBEDDING_MODEL } from "../src/db/meta.js";
-import { upsertProject, upsertSession, insertChunkWithVector, vectorSearch, updateSessionMetadata } from "../src/db/queries.js";
+import { deleteSessionChunks, upsertProject, upsertSession, insertChunkWithVector, vectorSearch, updateSessionMetadata } from "../src/db/queries.js";
 import { reembed, REEMBED_TABLE, META_REEMBED_TARGET } from "../src/tools/reembed.js";
 import type { Embedder } from "../src/embedder/index.js";
 
@@ -217,5 +217,58 @@ describe("reembed", () => {
     expect(result.backupPath).toBeNull();
     expect(getMeta(db, META_EMBEDDING_MODEL)).toBe("e5-small");
     db.close();
+  });
+
+  it("does not give a new chunk the vector of a deleted one after an interruption", async () => {
+    const db = openDb(dbPath);
+    seed(db);
+    await expect(
+      reembed(db, { model: "granite-97m-r2", dbPath, getEmbedder: fakeEmbedderFactory({ failAfter: N_CHUNKS - 1 }), log: () => {} })
+    ).rejects.toThrow();
+
+    const { id: sessionId } = db.prepare("SELECT id FROM sessions").get() as { id: number };
+    deleteSessionChunks(db, sessionId);
+    const reused = insertChunkWithVector(db, {
+      session_id: sessionId, chunk_index: 0, role: "turn", content: "chunk number 50", embedding: new Float32Array(384).fill(0.5),
+    });
+    expect(reused).toBe(1);
+
+    const result = await reembed(db, { model: "granite-97m-r2", dbPath, getEmbedder: fakeEmbedderFactory(), log: () => {} });
+    expect(result).toMatchObject({ resumed: 0, embedded: 1 });
+    expect(readVec(db, "vec_chunks", reused)[50]).toBe(1);
+    db.close();
+  });
+
+  it("replaces a model that this version does not know", async () => {
+    const db = openDb(dbPath);
+    seed(db);
+    setMeta(db, META_EMBEDDING_MODEL, "future-model");
+    const result = await reembed(db, { model: "granite-97m-r2", dbPath, getEmbedder: fakeEmbedderFactory(), log: () => {} });
+    expect(result.previousModel).toBe("future-model");
+    expect(getMeta(db, META_EMBEDDING_MODEL)).toBe("granite-97m-r2");
+    db.close();
+  });
+
+  it("keeps one backup however often it is interrupted, and every backup of a finished run", async () => {
+    const db = openDb(dbPath);
+    seed(db);
+    const backups = () => readdirSync(tempDir).filter((f) => f.includes(".bak-reembed-"));
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
+    try {
+      const run = (failAfter?: number) => {
+        vi.setSystemTime(Date.now() + 60_000); // the name of a backup has its time
+        return reembed(db, { model: "granite-97m-r2", dbPath, getEmbedder: fakeEmbedderFactory({ failAfter }), log: () => {} });
+      };
+      await expect(run(2)).rejects.toThrow();
+      await expect(run(2)).rejects.toThrow();
+      expect(backups()).toHaveLength(1);
+      const done = await run();
+      expect(backups().map((f) => join(tempDir, f))).toEqual([done.backupPath]);
+      await run();
+      expect(backups()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+      db.close();
+    }
   });
 });

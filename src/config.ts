@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 
 // ── Embedding model presets ───────────────────────────────────────────────
 
@@ -80,7 +80,8 @@ export function getEmbeddingPreset(name: string): EmbeddingPreset {
 /**
  * The model the user asks for: LORE_EMBED_MODEL env, then `embedding_model`
  * in ~/.lore/config.json, then DEFAULT_EMBEDDING_MODEL. Unknown names are
- * reported on stderr and ignored.
+ * reported on stderr and ignored, and so is a config.json that cannot be read:
+ * search must go on without it.
  */
 export function resolveRequestedEmbeddingModel(): string {
   const fromEnv = process.env.LORE_EMBED_MODEL?.trim();
@@ -90,7 +91,12 @@ export function resolveRequestedEmbeddingModel(): string {
       `[lore] Ignoring unknown LORE_EMBED_MODEL="${fromEnv}". Available: ${Object.keys(EMBEDDING_PRESETS).join(", ")}`
     );
   }
-  const fromConfig = loadUserConfig().embedding_model?.trim();
+  let fromConfig: string | undefined;
+  try {
+    fromConfig = loadUserConfig().embedding_model?.trim();
+  } catch (err) {
+    console.error(`[lore] ${err instanceof Error ? err.message : err}`);
+  }
   if (fromConfig) {
     if (isEmbeddingPreset(fromConfig)) return fromConfig;
     console.error(
@@ -102,7 +108,14 @@ export function resolveRequestedEmbeddingModel(): string {
 
 export const CONFIG = {
   get loreDir() { return process.env.LORE_DIR || join(homedir(), ".lore"); },
-  get dbPath() { return process.env.LORE_DB || join(homedir(), ".lore", "lore.db"); },
+  get dbPath() {
+    if (process.env.LORE_DB) return process.env.LORE_DB;
+    const inLoreDir = join(this.loreDir, "lore.db");
+    // Up to 0.5.7 LORE_DIR did not move the database. One that was built that way
+    // stays in use: it may hold conversations whose transcripts are gone.
+    const inHome = join(homedir(), ".lore", "lore.db");
+    return !existsSync(inLoreDir) && existsSync(inHome) ? inHome : inLoreDir;
+  },
   get claudeProjectsDir() { return process.env.CLAUDE_PROJECTS_DIR || join(homedir(), ".claude", "projects"); },
   get codexSessionsDir() {
     return process.env.CODEX_SESSIONS_DIR || join(homedir(), ".codex", "sessions");
@@ -135,25 +148,34 @@ function getConfigPath(): string {
   return join(CONFIG.loreDir, "config.json");
 }
 
+/**
+ * Throws when config.json is there but cannot be read: taking that for "nothing is
+ * excluded" would index the excluded projects, and the next save would lose the list.
+ */
 export function loadUserConfig(): UserConfig {
   try {
     const raw = readFileSync(getConfigPath(), "utf-8");
     const parsed = JSON.parse(raw);
-    // Parse excluded_projects from config, falling back to empty array
-    const config: UserConfig = {
-      excluded_projects: Array.isArray(parsed.excluded_projects) ? parsed.excluded_projects : [],
-    };
+    const excluded = parsed.excluded_projects ?? [];
+    if (!Array.isArray(excluded)) throw new Error("excluded_projects is not a list");
+    const config: UserConfig = { excluded_projects: excluded };
     if (typeof parsed.embedding_model === "string") {
       config.embedding_model = parsed.embedding_model;
     }
     return config;
-  } catch {
-    return { ...DEFAULT_USER_CONFIG, excluded_projects: [] };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ...DEFAULT_USER_CONFIG, excluded_projects: [] };
+    throw new Error(`Cannot read ${getConfigPath()}: ${err instanceof Error ? err.message : err}. Correct the file and try again.`);
   }
 }
 
 export function saveUserConfig(config: UserConfig): void {
   const dir = CONFIG.loreDir;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(getConfigPath(), JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+  // Written next to it and renamed, so that a crash cannot leave half a file
+  let path = getConfigPath();
+  try { path = realpathSync(path); } catch { /* not there yet */ }
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+  renameSync(temp, path);
 }

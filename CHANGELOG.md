@@ -7,6 +7,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.8] - 2026-12-29
+
+**Long pasted text can be found to its end, and a broken settings file no longer brings excluded projects back.**
+
+### What was wrong
+
+- A long text without blank lines, such as a pasted log, became one piece, and the search by meaning saw only its beginning. A long run of short messages had the same problem.
+- When `~/.lore/config.json` had a typing error, lore took it for "nothing is excluded" and indexed the excluded projects.
+
+### How it is fixed
+
+- Long text is split by line and then by length, and short messages are joined only up to the usual size.
+- With a settings file that cannot be read, indexing stops and names the file. Search goes on.
+
+### Also fixed
+
+- A renamed project folder keeps its conversations under the new name, and a folder path with a space or another special character is found.
+- The project filter compares only the project's own name: `claude` no longer matches everything. Date filters respect the time zone, and an invalid date is an error.
+- Indexing no longer stays blocked by the lock of a run that was killed, and two runs cannot take that lock at the same time.
+- An interrupted `getlore reembed` that is resumed no longer mixes up vectors, and it also works when the stored model is unknown.
+- Turn numbers go on when a conversation is indexed in several runs. Codex sessions show the request instead of the text Codex adds.
+- `getlore index` ends with exit code 1 when something failed. `LORE_DIR` moves the database too; one already in `~/.lore` stays in use.
+
+### How to update
+
+Restart the sessions that are open. Conversations already indexed stay as they are. To split those again too, ask Claude to rebuild the index; only conversations whose files are still on disk are read again. If you ever interrupted `getlore reembed` and resumed it, run it once more.
+
 ## [0.5.7] - 2026-12-26
 
 **A session that has searched gives the memory of the search model back.**

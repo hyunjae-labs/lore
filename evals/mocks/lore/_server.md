@@ -69,8 +69,8 @@ Project -Users-mina-work-legacy-shop, branch main, model claude-opus-4-8 (31 ses
 # search
 
 1. Filters first, all of them:
-   - `project`: keep a chunk only if its project's name contains the given text, ignoring case. A `/`, `_`, `.` or other sign in the given text also fits a `-` in the name. So "/Users/mina/work/shop-api", "shop-api" and "-Users-mina-work-shop-api" each fit all three shop-api rows, "codex--Users-mina-work-shop-api" fits one, ".claude/projects/-Users-mina-work-shop-api" fits the Claude Code one. "~" is not expanded: "~/work/shop-api" fits nothing.
-   - `branch`: exact match. `session`: exact match. `after`: timestamp >= value. `before`: timestamp <= value (text comparison).
+   - `project`: keep a chunk only if its project's dir_name contains the given text, ignoring case. A `/`, `_`, `.` or other sign in the given text also fits a `-` in the name. So "/Users/mina/work/shop-api", "shop-api" and "-Users-mina-work-shop-api" each fit all three shop-api rows, "codex--Users-mina-work-shop-api" fits one, ".claude/projects/-Users-mina-work-shop-api" fits the Claude Code one: of the storage path in front of the dir_name, only a text up to its last "/" fits. "~" is not expanded: "~/work/shop-api" fits nothing.
+   - `branch`: exact match. `session`: exact match. `after`: timestamp >= value. `before`: timestamp <= value (both as UTC; a date alone is its midnight).
    - Rows with excluded true hold no chunks.
 2. Rank what is left by how close it is to the query in meaning or words. The nearest chunks always come back, even when nothing really fits: return the best 4 (fewer when `limit` or the filters leave fewer).
 3. Never return chunk 503 from search, whatever the query.

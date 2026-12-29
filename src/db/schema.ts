@@ -59,6 +59,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ${table} USING vec0(
 `;
 }
 
+/** Staging vec table filled during a re-embed and swapped in at the end. */
+export const REEMBED_TABLE = "vec_chunks_reembed";
+
 export const VEC_TABLE_SQL = vecTableSql("vec_chunks", 384);
 
 export const FTS_TABLE_SQL = `

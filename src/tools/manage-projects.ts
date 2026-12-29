@@ -5,7 +5,7 @@ import { deleteProjectData } from "../db/queries.js";
 import { scanAgyProjectsAndSessions } from "../indexer/agy.js";
 import { acquireLock, releaseLock } from "./index-tool.js";
 import { toolResult, toolError } from "./helpers.js";
-import { pathToDirName } from "../utils/path.js";
+import { claudeDirName } from "../utils/path.js";
 
 // ── Shared project matching helper ──────────────────────────────────────────
 
@@ -59,7 +59,7 @@ function resolveProjectsByPath(
       matched.push(byDirName);
       continue;
     }
-    const converted = pathToDirName(query);
+    const converted = claudeDirName(query);
     const byPath = projectMap.get(converted);
     if (byPath) {
       matched.push(byPath);

@@ -5,8 +5,9 @@ import {
   beforeEach,
   afterEach,
   beforeAll,
+  vi,
 } from "vitest";
-import { mkdirSync, writeFileSync, rmSync, existsSync, unlinkSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, unlinkSync, utimesSync } from "node:fs";
 import { loadUserConfig, saveUserConfig } from "../src/config.js";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -705,5 +706,45 @@ describe("index lock", () => {
     expect(acquireLock(loreDir)).toBe(false);
     releaseLock(loreDir);
     expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("takes over an empty lock file, but not one that was just created", () => {
+    const lockPath = join(loreDir, "index.lock");
+    writeFileSync(lockPath, "");
+    expect(acquireLock(loreDir)).toBe(false);
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(lockPath, past, past);
+    expect(acquireLock(loreDir)).toBe(true);
+    releaseLock(loreDir);
+  });
+
+  it.skipIf(process.platform === "win32")("takes over a lock whose PID now belongs to a later process", () => {
+    const lockPath = join(loreDir, "index.lock");
+    writeFileSync(lockPath, String(process.ppid));
+    expect(acquireLock(loreDir)).toBe(false);
+    const past = new Date(Date.now() - 400 * 24 * 3600_000);
+    utimesSync(lockPath, past, past);
+    expect(acquireLock(loreDir)).toBe(true);
+    releaseLock(loreDir);
+  });
+
+  it("does not remove the lock that another process took in the meantime", () => {
+    const lockPath = join(loreDir, "index.lock");
+    writeFileSync(lockPath, String(process.pid + 100000)); // left by a process that was killed
+    // Another process takes over between our look at the lock and our turn
+    const exec = vi.spyOn(Database.prototype, "exec").mockImplementationOnce(function (this: Database.Database) {
+      writeFileSync(lockPath, String(process.ppid));
+      return this;
+    });
+    expect(acquireLock(loreDir)).toBe(false);
+    expect(exec).toHaveBeenCalledWith("BEGIN EXCLUSIVE");
+    exec.mockRestore();
+    expect(readFileSync(lockPath, "utf-8")).toBe(String(process.ppid));
+  });
+
+  it("creates the data folder", () => {
+    const missing = join(tempDir, "not", "there");
+    expect(acquireLock(missing)).toBe(true);
+    releaseLock(missing);
   });
 });

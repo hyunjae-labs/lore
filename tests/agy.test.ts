@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdirSync, rmSync, existsSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import Database from "better-sqlite3";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -196,4 +196,36 @@ describe("scanAgyProjectsAndSessions", () => {
     writeAgyConversation(tempDir, "conv-a", [{ type: 14, payload: agyUserPayload("hi") }]);
     expect(scanAgyProjectsAndSessions(tempDir)).toEqual([]);
   });
+});
+
+it("puts agy folders with the same dirName into one project", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lore-agy-test-"));
+  try {
+    for (const id of ["a", "b"]) writeAgyConversation(dir, id, [{ type: 14, payload: agyUserPayload("Which one?") }]);
+    writeAgySummaries(dir, [{ id: "a", workspace: "/w/my-app" }, { id: "b", workspace: "/w/my_app" }]);
+    const found = scanAgyProjectsAndSessions(dir);
+    expect(found.map(({ project, sessions }) => [project.dirName, sessions.length])).toEqual([["agy--w-my-app", 2]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("reads a copy when node:sqlite does not take a URL (Node 22.13)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lore-agy-test-"));
+  const process_ = process as unknown as { getBuiltinModule?: unknown };
+  const original = process_.getBuiltinModule;
+  process_.getBuiltinModule = () => ({
+    DatabaseSync: class { constructor() { throw new TypeError('The "path" argument must be a string'); } },
+  });
+  vi.resetModules();
+  try {
+    const agy = await import("../src/indexer/agy.js");
+    writeAgyConversation(dir, "a", [{ type: 14, payload: agyUserPayload("Which one?") }]);
+    writeAgySummaries(dir, [{ id: "a", workspace: "/w/app" }]);
+    expect(agy.scanAgyProjectsAndSessions(dir)).toHaveLength(1);
+    expect(agy.readAgyConversation(join(dir, "conversations", "a.db")).records[0].text).toBe("Which one?");
+  } finally {
+    process_.getBuiltinModule = original;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

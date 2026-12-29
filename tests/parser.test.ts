@@ -174,3 +174,22 @@ describe("parseCodexLine", () => {
     expect(result!.text).toBe("첫 번째 블록\n\n두 번째 블록");
   });
 });
+
+describe("context that Codex writes as user text", () => {
+  const line = (role: string, ...texts: string[]) =>
+    JSON.stringify({ type: "response_item", payload: { type: "message", role, content: texts.map((text) => ({ type: "input_text", text })) } });
+  const agents = "# AGENTS.md instructions for /w/app\n\n<INSTRUCTIONS>\nUse tabs.\n</INSTRUCTIONS>";
+  const environment = "<environment_context>\n  <cwd>/w/app</cwd>\n</environment_context>";
+
+  it("is left out", () => {
+    expect(parseCodexLine(line("user", agents))).toBeNull();
+    expect(parseCodexLine(line("user", agents, environment))).toBeNull();
+    expect(parseCodexLine(line("user", "<user_instructions>\nUse tabs.\n</user_instructions>"))).toBeNull();
+  });
+
+  it("does not take the request with it", () => {
+    expect(parseCodexLine(line("user", environment, "Fix the login"))!.text).toBe("Fix the login");
+    expect(parseCodexLine(line("user", `${environment}\nWhat is this?`))!.text).toContain("What is this?");
+    expect(parseCodexLine(line("assistant", environment))!.text).toBe(environment);
+  });
+});

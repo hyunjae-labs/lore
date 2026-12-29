@@ -1,6 +1,7 @@
-import { openSync, closeSync, readSync, unlinkSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { openSync, closeSync, readSync, unlinkSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
 import { CONFIG } from "../config.js";
 import {
   upsertProject,
@@ -21,7 +22,7 @@ import type { SessionInfo } from "../indexer/scanner.js";
 import { scanAgyProjectsAndSessions, readAgyConversation, agyStepCount } from "../indexer/agy.js";
 
 import { loadUserConfig } from "../config.js";
-import { pathToDirName } from "../utils/path.js";
+import { claudeDirName } from "../utils/path.js";
 import { toolResult } from "./helpers.js";
 
 // ── Background indexing state ────────────────────────────────────────────────
@@ -80,24 +81,58 @@ export async function waitForIndexComplete(timeoutMs = 60000): Promise<void> {
 // ── Advisory lock (PID-based) ────────────────────────────────────────────────
 
 export function acquireLock(loreDir: string): boolean {
+  mkdirSync(loreDir, { recursive: true, mode: 0o700 });
   const lockPath = join(loreDir, "index.lock");
-  try {
-    // Check if existing lock is stale
-    const content = readFileSync(lockPath, "utf-8");
-    const pid = parseInt(content, 10);
-    if (pid && !isProcessAlive(pid)) {
-      unlinkSync(lockPath); // stale lock
-    } else {
-      return false; // active lock
+  if (isStale(lockPath)) {
+    // Several processes can find the same stale lock. They take turns, so that none
+    // removes the lock that another has just taken. SQLite holds the turn because
+    // the system ends it with the process: it cannot become stale itself.
+    const turn = new Database(join(loreDir, "index.lock.takeover"));
+    try {
+      turn.exec("BEGIN EXCLUSIVE");
+      if (isStale(lockPath)) unlinkSync(lockPath);
+    } finally {
+      turn.close();
     }
-  } catch {
-    // No lock file — proceed
   }
   try {
     writeFileSync(lockPath, String(process.pid), { flag: "wx" });
     return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  }
+}
+
+/** Whether there is a lock file whose owner is gone. */
+function isStale(lockPath: string): boolean {
+  let pid: number;
+  let writtenAt: number;
+  try {
+    pid = parseInt(readFileSync(lockPath, "utf-8"), 10);
+    writtenAt = statSync(lockPath).mtimeMs;
   } catch {
-    return false;
+    return false; // no lock file
+  }
+  // Empty: its owner is about to write its PID, or ended before it could
+  if (!(pid > 0)) return Date.now() - writtenAt > 5000;
+  if (!isProcessAlive(pid)) return true;
+  // The PID can belong to another process by now, e.g. after a restart of the computer
+  const startedAt = processStartTime(pid);
+  return startedAt !== null && startedAt > writtenAt + 10_000;
+}
+
+/** When a process started (ms, to the second), or null if the system does not say (e.g. Windows). */
+function processStartTime(pid: number): number | null {
+  if (pid === process.pid) return Date.now() - process.uptime() * 1000;
+  try {
+    const elapsed = execFileSync("ps", ["-o", "etime=", "-p", String(pid)], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+    const match = elapsed.trim().match(/^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/); // [[days-]hours:]minutes:seconds
+    if (!match) return null;
+    const [days, hours, minutes, seconds] = match.slice(1).map((part) => Number(part ?? 0));
+    return Date.now() - (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+  } catch {
+    return null;
   }
 }
 
@@ -191,7 +226,7 @@ export async function handleIndex(
       status: "already_running",
       ...getIndexProgress(),
       elapsed_ms: Date.now() - progress.startedAt,
-      message: `Indexing in progress: ${progress.sessionsIndexed}/${progress.sessionsTotal} sessions. Use status to check progress. You can search meanwhile.`,
+      message: `Indexing in progress: ${progress.sessionsIndexed + progress.sessionsSkipped}/${progress.sessionsTotal} sessions. Use status to check progress. You can search meanwhile.`,
     });
   }
 
@@ -210,7 +245,13 @@ export async function handleIndex(
   // - params.project → index that specific project (even if excluded)
   // - No params → index all non-excluded projects
   const allProjects = scanProjects(projectsBaseDir);
-  const userConfig = loadUserConfig();
+  let userConfig: ReturnType<typeof loadUserConfig>;
+  try {
+    userConfig = loadUserConfig();
+  } catch (err) {
+    releaseLock(loreDir);
+    throw err;
+  }
   const excludedSet = new Set(userConfig.excluded_projects);
 
   // Codex and agy conversations are grouped into virtual projects
@@ -222,7 +263,7 @@ export async function handleIndex(
   let explicitVirtual: { project: typeof allProjects[0]; sessions: SessionInfo[] } | undefined;
 
   if (params.project) {
-    const dirName = pathToDirName(params.project);
+    const dirName = claudeDirName(params.project);
     const matches = (p: { dirName: string }) => p.dirName === dirName || p.dirName === params.project;
     const found = allProjects.find(matches);
     explicitVirtual = found
@@ -303,6 +344,14 @@ export async function handleIndex(
 
 // ── Indexing one conversation ────────────────────────────────────────────────
 
+function fileSize(path: string): number | null {
+  try {
+    return statSync(path).size;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Bring one conversation up to date with its transcript.
  *
@@ -324,7 +373,26 @@ async function indexSession(
     .get(sessionInfo.sessionId) as SessionRow | undefined;
   const existingOffset = existing?.indexed_offset ?? 0;
 
-  let strategy = rebuild
+  // The transcript has another path than last time
+  const moved = existing !== undefined && existing.jsonl_path !== sessionInfo.jsonlPath;
+  if (moved) {
+    // Two files with the same session id, e.g. in a copied folder: the longer one
+    // is indexed, because it holds more of the conversation
+    const otherSize = fileSize(existing.jsonl_path);
+    if (otherSize !== null && otherSize >= sessionInfo.size) {
+      progress.sessionsSkipped++;
+      return;
+    }
+  }
+  // Same size: the same file under a new name. Otherwise the stored offset may
+  // belong to other content.
+  const sameContent = !moved || sessionInfo.size === existing.jsonl_size;
+  if (existing && sameContent && (moved || existing.project_id !== projectId)) {
+    db.prepare("UPDATE sessions SET project_id = ?, jsonl_path = ? WHERE id = ?")
+      .run(projectId, sessionInfo.jsonlPath, existing.id);
+  }
+
+  let strategy = rebuild || !sameContent
     ? "rebuild"
     : needsReindex(sessionInfo, existing?.jsonl_size ?? null, existing?.jsonl_mtime ?? null, existingOffset);
 
@@ -391,6 +459,11 @@ async function indexSession(
 
   const { preset } = embedder;
   const turns = groupIntoLogicalTurns(records);
+  // An appended segment that goes on with an answer (after the results of a tool
+  // call, if it starts with some) continues the last indexed turn.
+  const continues = records.find((record) => !record.isToolResult)?.type === "assistant";
+  const indexedTurns = appendTo?.turn_count ?? 0;
+  const firstTurn = continues && indexedTurns > 0 ? indexedTurns - 1 : indexedTurns;
   const chunks = chunkTurns(turns, Math.min(CONFIG.maxChunkTokens, preset.chunkTokens), CONFIG.shortTurnThreshold);
 
   progress.currentSessionChunks = 0;
@@ -431,8 +504,8 @@ async function indexSession(
         role: chunk.role,
         content: chunk.content,
         timestamp: chunk.timestamp || null,
-        turn_start: chunk.turnStart,
-        turn_end: chunk.turnEnd,
+        turn_start: firstTurn + chunk.turnStart,
+        turn_end: firstTurn + chunk.turnEnd,
         token_count: chunk.tokenCount,
         embedding: embeddings[i],
       });
@@ -441,9 +514,7 @@ async function indexSession(
     updateSessionMetadata(db, {
       session_id: sessionDbId,
       ...position,
-      // An appended segment that starts with assistant text continues the
-      // last indexed turn rather than starting a new one.
-      turn_count: (appendTo?.turn_count ?? 0) + turns.length - (appendTo && records[0]?.type === "assistant" ? 1 : 0),
+      turn_count: firstTurn + turns.length,
       // On append keep the session's original start and opening request
       started_at: appendTo?.started_at ?? startedAt,
       ended_at: endedAt,

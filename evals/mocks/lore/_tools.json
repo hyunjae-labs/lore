@@ -21,13 +21,16 @@
             "type": "string"
           },
           "after": {
-            "type": "string"
+            "type": "string",
+            "description": "Date (2026-01-31, from midnight UTC) or time with its zone (2026-01-31T09:00:00+09:00)."
           },
           "before": {
-            "type": "string"
+            "type": "string",
+            "description": "Same format as after. A date alone does not include that day."
           },
           "limit": {
-            "type": "number"
+            "type": "integer",
+            "exclusiveMinimum": 0
           }
         },
         "required": [
@@ -47,7 +50,8 @@
         "type": "object",
         "properties": {
           "chunk_id": {
-            "type": "number"
+            "type": "integer",
+            "exclusiveMinimum": 0
           },
           "direction": {
             "type": "string",
@@ -58,7 +62,8 @@
             ]
           },
           "count": {
-            "type": "number"
+            "type": "integer",
+            "exclusiveMinimum": 0
           }
         },
         "required": [
@@ -108,7 +113,8 @@
             "description": "Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."
           },
           "limit": {
-            "type": "number"
+            "type": "integer",
+            "exclusiveMinimum": 0
           },
           "sort": {
             "type": "string",
@@ -161,9 +167,9 @@
       "name": "status",
       "description": "Check the health and progress of lore indexing. Shows indexing status, session counts, DB size. Use this to monitor indexing progress after calling index. 'never_run' only means that this server has not started a run: db.total_sessions says how much is indexed.",
       "inputSchema": {
-        "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
-        "properties": {}
+        "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#"
       },
       "execution": {
         "taskSupport": "forbidden"

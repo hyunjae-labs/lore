@@ -176,6 +176,10 @@ describe("handleListSessions", () => {
     ["the dir_name of one agent", "codex--Users-mina-work-shop-api", ["codex"]],
     ["part of a path", "work/shop_api", ["agy", "claude", "codex"]],
     ["part of a name that is not in English", "가게", ["agy-ko"]],
+    ["a name that is also in the storage path", "claude", []],
+    ["the path of a folder that holds the transcripts", "/Users/mina/.claude", []],
+    ["the storage folder of one agent", ".claude/projects/", ["claude", "claude-ko", "other"]],
+    ["the storage path of one project", ".claude/projects/-Users-mina-work-shop-api", ["claude"]],
   ])("finds the sessions of a project by %s", async (_what, project, expected) => {
     for (const [sessionUuid, dir] of [
       ["claude", ".claude/projects/-Users-mina-work-shop-api"],

@@ -1,13 +1,15 @@
+import { rmSync } from "node:fs";
 import type Database from "better-sqlite3";
 import { getEmbeddingPreset, resolveRequestedEmbeddingModel, type EmbeddingPreset } from "../config.js";
-import { vecTableSql } from "../db/schema.js";
+import { REEMBED_TABLE, vecTableSql } from "../db/schema.js";
 import { getMeta, setMeta, deleteMeta, META_EMBEDDING_MODEL, getDbEmbeddingPreset } from "../db/meta.js";
 import type { Embedder } from "../embedder/index.js";
 
-/** Staging vec table filled during a re-embed and swapped in at the end. */
-export const REEMBED_TABLE = "vec_chunks_reembed";
+export { REEMBED_TABLE };
 /** Meta key naming the model the staging table is being built for. */
 export const META_REEMBED_TARGET = "reembed_target";
+/** Meta key with the path of the backup made by a run that has not finished. */
+export const META_REEMBED_BACKUP = "reembed_backup";
 
 export interface ReembedOptions {
   /** Target preset name. Defaults to the configured (requested) model. */
@@ -64,6 +66,8 @@ function vecTableDimensions(db: Database.Database, name: string): number | null 
  * Re-embed every row of `chunks` from `chunks.content` with another model.
  *
  * - Backs up the DB first (SQLite online backup, so WAL contents are included).
+ *   The backup takes the place of the one of an interrupted run: the vectors are
+ *   still the old ones, and conversations may have been indexed since.
  * - Writes vectors into a staging vec0 table, one transaction per page, so an
  *   interruption leaves the live `vec_chunks` untouched and search keeps working
  *   with the old model. Re-running with the same target resumes from the rows
@@ -81,14 +85,22 @@ export async function reembed(db: Database.Database, opts: ReembedOptions): Prom
   const pageSize = opts.pageSize ?? 256;
   const progressIntervalMs = opts.progressIntervalMs ?? 10_000;
   const target = getEmbeddingPreset(opts.model ?? resolveRequestedEmbeddingModel());
-  const previous = getDbEmbeddingPreset(db, { warnOnMismatch: false }).name;
+  // Only the name: the model may be one that this version does not know
+  const previous = getMeta(db, META_EMBEDDING_MODEL) ?? getDbEmbeddingPreset(db, { warnOnMismatch: false }).name;
 
   // 1. Backup
   let backupPath: string | null = null;
   if (opts.dbPath && opts.dbPath !== ":memory:") {
-    backupPath = `${opts.dbPath}.bak-reembed-${timestamp()}`;
+    const backupPrefix = `${opts.dbPath}.bak-reembed-`;
+    const unfinishedBackup = getMeta(db, META_REEMBED_BACKUP);
+    backupPath = backupPrefix + timestamp();
     log(`reembed: backing up DB to ${backupPath}`);
     await db.backup(backupPath);
+    setMeta(db, META_REEMBED_BACKUP, backupPath);
+    if (unfinishedBackup?.startsWith(backupPrefix) && unfinishedBackup !== backupPath) {
+      rmSync(unfinishedBackup, { force: true });
+      log(`reembed: removed the backup of the interrupted run, ${unfinishedBackup}`);
+    }
   }
 
   // 2. Staging table: resume if it was being built for the same model
@@ -197,6 +209,7 @@ export async function reembed(db: Database.Database, opts: ReembedOptions): Prom
       db.exec(`DROP TABLE ${REEMBED_TABLE}`);
       setMeta(db, META_EMBEDDING_MODEL, target.name);
       deleteMeta(db, META_REEMBED_TARGET);
+      deleteMeta(db, META_REEMBED_BACKUP);
       return true;
     }).immediate();
     if (swapped) break;

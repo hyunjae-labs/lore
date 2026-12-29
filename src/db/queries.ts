@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
-import { projectGlob } from "../utils/path.js";
+import { projectFilter } from "../utils/path.js";
+import { REEMBED_TABLE } from "./schema.js";
 
 export interface ProjectRow {
   id: number;
@@ -276,9 +277,9 @@ export function vectorSearch(
   const filterConditions: string[] = [];
   const filterParams: any[] = [];
   if (params.projectName) {
-    // Compared once per project rather than once per chunk
-    filterConditions.push(`p.id IN (SELECT id FROM projects WHERE LOWER(name) GLOB ?)`);
-    filterParams.push(projectGlob(params.projectName));
+    const filter = projectFilter(params.projectName);
+    filterConditions.push(filter.sql);
+    filterParams.push(...filter.params);
   }
   if (params.sessionId) {
     filterConditions.push(`s.session_id = ?`);
@@ -603,6 +604,11 @@ export function deleteSessionChunks(
       db.prepare(`DELETE FROM vec_chunks WHERE rowid IN (${placeholders})`).run(
         ...chunkIds
       );
+      // SQLite gives the ids of deleted chunks to new ones: a vector left behind by
+      // an interrupted reembed would be taken for the vector of the new chunk.
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(REEMBED_TABLE)) {
+        db.prepare(`DELETE FROM ${REEMBED_TABLE} WHERE rowid IN (${placeholders})`).run(...chunkIds);
+      }
     }
     db.prepare("DELETE FROM chunks WHERE session_id = ?").run(sessionId);
   });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -7,6 +7,7 @@ import * as sqliteVec from "sqlite-vec";
 import { loadUserConfig, saveUserConfig } from "../src/config.js";
 import { SCHEMA_SQL, VEC_TABLE_SQL } from "../src/db/schema.js";
 import { getIndexProgress, handleIndex, waitForIndexComplete } from "../src/tools/index-tool.js";
+import { handleStatus } from "../src/tools/status.js";
 import type { IndexParams } from "../src/tools/index-tool.js";
 import { agyReplyPayload, agyUserPayload, writeAgyConversation, writeAgySummaries } from "./helpers/agy-fixture.js";
 
@@ -239,4 +240,118 @@ describe("a conversation is written completely or not at all", () => {
 
     expect(stored("cache")).toBe("User: 어떤 캐시?\n\nAssistant: 레디스로 정했습니다.\n\nUser: 어떤 큐?\n\nAssistant: SQS로 정했습니다.");
   });
+});
+
+describe("a transcript that has another path than before", () => {
+  const OTHER = "-Users-mina-store";
+  const other = (id: string) => join(root, "projects", OTHER, `${id}.jsonl`);
+  const session = (id: string) =>
+    db.prepare("SELECT p.dir_name, s.jsonl_path FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.session_id = ?").get(id);
+
+  it("moves to the new project when the folder was renamed, without embedding again", async () => {
+    writeFileSync(file("cache"), exchange("Which cache?", "We chose Redis."));
+    await index();
+    embedBatch.mockClear();
+
+    renameSync(join(root, "projects", PROJECT), join(root, "projects", OTHER));
+    await index();
+
+    expect(session("cache")).toEqual({ dir_name: OTHER, jsonl_path: other("cache") });
+    expect(stored("cache")).toContain("We chose Redis.");
+    expect(embedBatch.mock.calls.flatMap(([texts]) => texts)).toEqual([]);
+  });
+
+  it("holds one of two different files with the same name, the longer one", async () => {
+    mkdirSync(join(root, "projects", OTHER));
+    writeFileSync(file("dup"), exchange("Which cache?", "We chose Redis."));
+    writeFileSync(other("dup"), exchange("Which queue?", "We chose SQS.") + exchange("How many retries?", "Five."));
+    await index();
+    await index();
+
+    expect(session("dup")).toMatchObject({ dir_name: OTHER });
+    expect(stored("dup")).toBe("User: Which queue?\n\nAssistant: We chose SQS.\n\nUser: How many retries?\n\nAssistant: Five.");
+
+    appendFileSync(file("dup"), exchange("Which region?", "Seoul.") + exchange("Which plan?", "The small one."));
+    await index();
+    expect(stored("dup")).toMatch(/^User: Which cache\?/);
+    expect(stored("dup")).toContain("The small one.");
+    expect(stored("dup")).not.toContain("SQS");
+  });
+
+  it("reads a moved file from the start when its content is not the stored one", async () => {
+    writeFileSync(file("cache"), exchange("Which cache?", "We chose Redis."));
+    await index();
+    rmSync(join(root, "projects", PROJECT), { recursive: true });
+    mkdirSync(join(root, "projects", OTHER));
+    writeFileSync(other("cache"), exchange("Which queue?", "We chose SQS.") + exchange("How many retries?", "Five."));
+
+    embedBatch.mockRejectedValueOnce(new Error("out of memory")); // also when the first try fails
+    await index();
+    await index();
+    expect(stored("cache")).toContain("We chose SQS.");
+    expect(stored("cache")).not.toContain("Redis");
+  });
+});
+
+describe("turn numbers of a conversation indexed in several runs", () => {
+  const session = (id: string) => db.prepare("SELECT turn_count FROM sessions WHERE session_id = ?").get(id);
+  const turns = () => db.prepare("SELECT turn_start, turn_end FROM chunks ORDER BY id").all();
+
+  it("go on from the last run", async () => {
+    writeFileSync(file("cache"), exchange("Which cache?", "We chose Redis.") + exchange("Which queue?", "We chose SQS."));
+    await index();
+    appendFileSync(file("cache"), exchange("How many retries?", "Five."));
+    await index();
+
+    expect(turns()).toEqual([{ turn_start: 0, turn_end: 1 }, { turn_start: 2, turn_end: 2 }]);
+    expect(session("cache")).toEqual({ turn_count: 3 });
+  });
+
+  it("stay with the same turn when the run was in the middle of a tool call", async () => {
+    const line = (type: string, content: unknown) => JSON.stringify({ type, message: { role: type, content } }) + "\n";
+    writeFileSync(file("cache"), line("user", "Index it") + line("assistant", [{ type: "tool_use", name: "index", input: {} }]));
+    await index();
+    appendFileSync(
+      file("cache"),
+      line("user", [{ type: "tool_result", content: "started" }]) + line("assistant", [{ type: "text", text: "It is running." }]),
+    );
+    await index();
+
+    expect(turns()).toEqual([{ turn_start: 0, turn_end: 0 }, { turn_start: 0, turn_end: 0 }]);
+    expect(session("cache")).toEqual({ turn_count: 1 });
+  });
+});
+
+it("indexes nothing while config.json cannot be read, and lets go of the lock", async () => {
+  writeFileSync(file("cache"), exchange("Which cache?", "We chose Redis."));
+  writeFileSync(join(root, "lore", "config.json"), `{ "excluded_projects": ["${PROJECT}"], }`);
+  await expect(handleIndex(db, {})).rejects.toThrow(/config\.json/);
+  expect(stored("cache")).toBe("");
+
+  saveUserConfig({ excluded_projects: [] });
+  await index();
+  expect(stored("cache")).toContain("We chose Redis.");
+});
+
+it("finds a project by a folder path with a space", async () => {
+  mkdirSync(join(root, "projects", "-Users-mina-my-app"));
+  writeFileSync(join(root, "projects", "-Users-mina-my-app", "cache.jsonl"), exchange("Which cache?", "We chose Redis."));
+  await index({ project: "/Users/mina/my app" });
+  expect(stored("cache")).toContain("We chose Redis.");
+});
+
+it("says how many sessions are done, not only how many had something new", async () => {
+  writeFileSync(file("a"), exchange("Which cache?", "We chose Redis."));
+  await index();
+  writeFileSync(file("b"), exchange("Which queue?", "We chose SQS."));
+  let running = "";
+  let again = "";
+  embedBatch.mockImplementationOnce(async (texts: string[]) => {
+    running = JSON.parse((await handleStatus(db)).content[0].text).indexing.progress;
+    again = JSON.parse((await handleIndex(db, {})).content[0].text).message;
+    return texts.map(() => new Float32Array(384).fill(0.1));
+  });
+  await index();
+  expect(running).toBe("1/2 sessions");
+  expect(again).toContain("1/2 sessions");
 });

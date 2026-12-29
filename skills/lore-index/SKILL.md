@@ -59,7 +59,7 @@ When the user asks to exclude or include, confirm which project they mean. If am
 
 ## Monitoring Progress
 
-After starting indexing, check progress with `status`: running/idle state, sessions indexed / total, current project and chunk embedding progress, ETA. Indexing runs in the background -- the user can search while it's in progress.
+After starting indexing, check progress with `status`: running/idle state, sessions done / total, current project and chunk embedding progress, ETA. Indexing runs in the background -- the user can search while it's in progress.
 
 `status` only knows the runs of this server process. `never_run` means none since the server started, not that the index is empty: that is in `db.total_sessions`. A run that another process started, such as the SessionEnd hook, does not show; `index` then answers `locked`.
 
