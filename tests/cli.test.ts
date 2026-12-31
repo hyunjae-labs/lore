@@ -68,24 +68,40 @@ describe("the exit code of `getlore index`", () => {
   });
 });
 
-it("the MCP tools refuse a limit or count that is not a positive whole number", async () => {
+it("the server completes the word index for what an older version has stored", async () => {
+  const { getDb, closeDb } = await import("../src/db/index.js");
+  const db = getDb(join(root, "lore", "lore.db"));
+  try {
+    db.exec("INSERT INTO projects (id, dir_name, path, name) VALUES (1, 'p', '/p', 'p')");
+    db.exec("INSERT INTO sessions (id, project_id, session_id, jsonl_path) VALUES (1, 1, 's', '/p/s.jsonl')");
+    db.exec("INSERT INTO chunks (session_id, chunk_index, role, content) VALUES (1, 0, 'turn', '초기설정을')");
+    transport.server = InMemoryTransport.createLinkedPair()[1];
+    await (await import("../src/server.js")).startServer();
+    await vi.waitFor(() => expect(db.prepare("SELECT COUNT(*) FROM chunks_cjk_docsize").pluck().get()).toBe(1));
+  } finally {
+    closeDb();
+  }
+});
+
+it("the MCP tools refuse a limit or count that is not a whole number, or too small", async () => {
   const [client, server] = InMemoryTransport.createLinkedPair();
   transport.server = server;
   await (await import("../src/server.js")).startServer();
   const lore = new Client({ name: "test", version: "0" });
   await lore.connect(client);
   try {
-    for (const value of [2.5, -1, 0]) {
-      for (const [name, args] of [
-        ["search", { query: "x", limit: value }],
-        ["list_sessions", { limit: value }],
-        ["get_context", { chunk_id: 1, count: value }],
-      ] as const) {
-        const answer = await lore.callTool({ name, arguments: args }).catch((err) => ({ isError: true, content: String(err) }));
-        expect(answer.isError, `${name} ${value}`).toBe(true);
-        expect(JSON.stringify(answer.content)).toMatch(/validation/i);
-      }
+    const call = (name: string, args: Record<string, unknown>) =>
+      lore.callTool({ name, arguments: args }).catch((err) => ({ isError: true, content: String(err) }));
+    for (const [name, args] of [
+      ...[2.5, -1, 0].flatMap((limit) => [["search", { query: "x", limit }], ["list_sessions", { limit }]] as const),
+      ...[2.5, -1].map((count) => ["get_context", { chunk_id: 1, count }] as const),
+      ["search", { query: "x", other_queries: "y" }],
+    ] as const) {
+      const answer = await call(name, args);
+      expect(answer.isError, `${name} ${JSON.stringify(args)}`).toBe(true);
+      expect(JSON.stringify(answer.content)).toMatch(/validation/i);
     }
+    expect(JSON.stringify((await call("get_context", { chunk_id: 1, count: 0 })).content)).toContain("Chunk not found");
     expect((await lore.callTool({ name: "list_sessions", arguments: { limit: 5 } })).isError).toBeFalsy();
   } finally {
     await lore.close();

@@ -16,7 +16,10 @@ Find anything you've ever discussed -- across all projects, all sessions, any br
 ## Features
 
 - **Hybrid search (vector + keyword)**
-  Combines multilingual embeddings (Granite Embedding 97M R2 by default) with FTS5/BM25 via Reciprocal Rank Fusion. Finds results by meaning *and* exact terms.
+  Combines multilingual embeddings (Granite Embedding 97M R2 by default) with FTS5/BM25 via Reciprocal Rank Fusion. Finds results by meaning *and* exact terms, and takes several wordings of a question at once.
+
+- **Short answers for the AI to read**
+  A result is the part of the passage that fits, not the whole of it, and copies of a passage (resumed and forked sessions repeat their history) take one place. The whole passage is one call away.
 
 - **Multi-agent: Claude Code + Codex CLI + Antigravity CLI**
   Indexes `~/.claude/projects/` (Claude Code), `~/.codex/sessions/` (OpenAI Codex CLI) and `~/.gemini/antigravity-cli/conversations/` (Google Antigravity CLI, `agy`) in the same DB. Codex sessions are grouped by `cwd` from `session_meta` and surfaced as `codex-<path>` virtual projects; agy conversations are grouped by their workspace folder and surfaced as `agy-<path>` virtual projects. Search them together or filter to one agent.
@@ -39,8 +42,8 @@ Find anything you've ever discussed -- across all projects, all sessions, any br
 - **Conversation-aware chunking**
   Splits by logical turns (user question + full assistant response chain), not arbitrary token windows. Handles tool-use chains, thinking blocks, and multi-step interactions correctly.
 
-- **100+ languages**
-  Korean, Japanese, Chinese, English, and 90+ more. CJK-aware token estimation for accurate chunking.
+- **200+ languages**
+  Korean, Japanese, Chinese, English and many more; [52 of them](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2) had extra training for search. A Korean, Chinese, Japanese or Thai word is also found inside a run of letters without spaces. CJK-aware token estimation for accurate chunking.
 
 ## Quick Start
 
@@ -122,8 +125,8 @@ Claude: [calls lore search] Found 3 relevant conversations...
 | `manage_projects` | Exclude/include projects (opt-out model). Excluding a project also deletes its conversations from the index |
 | `index` | Index new and changed conversations in the background. Mode `rebuild` reads every transcript on disk again, `cancel` stops a run |
 | `status` | Check indexing progress, ETA, skip reasons, DB health |
-| `search` | Semantic + keyword search across conversations |
-| `get_context` | Expand search results with surrounding conversation |
+| `search` | Search by meaning and by words, with several wordings of the question at once. Shows the part of each passage that fits |
+| `get_context` | Open a result: the whole passage and what was said before and after it |
 | `list_sessions` | Browse indexed sessions by project |
 
 ## Companion: scribe
@@ -152,12 +155,14 @@ lore is built for these conversations. It understands turn boundaries, tool-use 
 
 <img src="docs/architecture-en.png" width="520" alt="getlore index cuts the conversations of three tools into chunks, embeds them with ONNX Runtime and stores them in SQLite; Claude Code searches through the MCP server">
 
-**Search** runs two ways at once and merges the ranks:
+**Search** runs two ways at once for every wording of the question and merges all the ranks into one list:
 
-<img src="docs/search-en.png" width="520" alt="the question goes to vector search and to BM25 keyword search with an IDF filter; RRF merges both">
+<img src="docs/search-en.png" width="520" alt="every wording of the question goes to vector search and to BM25 keyword search; RRF merges all ranks, copies are taken together, and each result shows the part that fits">
 
-- **Keyword search joins the words with OR** and ranks with BM25. Matches that carry less than 30% of the question's IDF weight are dropped, so a chunk that shares only common words does not crowd the results. On 200 Korean questions with a rare word in them, the right chunk was in the top 10 for 175 before the filter and 189 with it.
-- **RRF merges ranks, not scores**, because cosine distance and BM25 have no common scale.
+- **Keyword search joins the words with OR** and ranks by BM25 times the share of the question's words that a chunk holds, a rare word counting more (IDF). So a chunk with the one rare word of a question comes before one that shares only its common words.
+- **Text without spaces has an index of its own.** FTS5 splits text at spaces, so it finds 설정 in 설정을 but not in 초기설정을. Chinese, Japanese, Thai and Korean text is therefore also indexed as pairs of letters. A history without such text gets no larger.
+- **RRF merges ranks, not scores**, because cosine distance and BM25 have no common scale. Rank by meaning counts half as much as rank by words; both numbers were chosen on questions about a real history and on public English chats ([`evals/retrieval`](evals/retrieval/README.md)).
+- **Excerpts.** Each result shows the 450 characters around the words of the question, the two best ones 900, and what the user had asked when they are cut out of an answer. A part that several passages have in common, such as the text of a skill, is shown once. `get_context` has the rest.
 - **Without the embedding model** (it cannot be loaded), search answers from keywords alone and says so (`fts_fallback`).
 
 Codex sessions are grouped by `cwd` extracted from each file's `session_meta` line and surfaced as `codex-<path>` virtual projects in the index.
@@ -224,11 +229,11 @@ Measured on Apple Silicon (M-series):
 
 | Metric | Value |
 |--------|-------|
-| Search latency | 20-30ms |
+| Search latency | 0.1 s for one wording, 0.4 s for five, among 58,000 chunks |
 | Index speed | ~0.1 s per chunk (granite on CPU) |
 | First search, or the first after a pause (model load) | 1-5s |
 | Memory per open session | about 0.1 GB; up to 2 GB while the search model is loaded; it is unloaded after 5 minutes without a search or an index run |
-| DB size | ~7 MB per 1,000 chunks (text, vectors and keyword index) |
+| DB size | ~7 MB per 1,000 chunks (text, vectors and keyword index), ~8 MB for Korean, Chinese or Japanese text |
 | Model size (downloaded once) | ~400MB (granite fp32), ~112MB (e5-small) |
 
 </details>

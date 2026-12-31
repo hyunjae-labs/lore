@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { loadUserConfig, saveUserConfig, CONFIG } from "../config.js";
 import { scanProjects, scanSessions, scanCodexProjectsAndSessions } from "../indexer/scanner.js";
 import { deleteProjectData } from "../db/queries.js";
+import { fillCjkIndex } from "../db/cjk.js";
 import { scanAgyProjectsAndSessions } from "../indexer/agy.js";
 import { acquireLock, releaseLock } from "./index-tool.js";
 import { toolResult, toolError } from "./helpers.js";
@@ -142,12 +143,14 @@ export async function handleManageProjects(
       if (excluded.length > 0) saveUserConfig(config);
 
       // Also of those already excluded: `index` with a project indexes it anyway
+      // (immediate: a transaction that begins by reading does not wait for another process that writes)
       db.transaction(() => {
         for (const { dirName } of matched) sessionsDeleted += deleteProjectData(db, dirName);
-      })();
+      }).immediate();
     } finally {
       releaseLock(CONFIG.loreDir);
     }
+    void fillCjkIndex(db);
 
     return toolResult({
       status: "ok",

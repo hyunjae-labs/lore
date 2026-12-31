@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod/v3";
 import { getDb } from "./db/index.js";
+import { fillCjkIndex } from "./db/cjk.js";
 import { CONFIG } from "./config.js";
 import { embedInOwnProcess } from "./embedder/index.js";
 import { handleSearch } from "./tools/search.js";
@@ -26,9 +27,10 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
   // search tool
   server.tool(
     "search",
-    "Search through past Claude Code, OpenAI Codex CLI and Google Antigravity CLI (agy) conversations across all projects. Use when the user asks about previous discussions, past decisions, or anything from a prior conversation.",
+    "Search through past Claude Code, OpenAI Codex CLI and Google Antigravity CLI (agy) conversations across all projects, by the words in them and by meaning. Use when the user asks about previous discussions, past decisions, or anything from a prior conversation. Each result shows the part of the passage that fits; get_context has all of it.",
     {
-      query: z.string(),
+      query: z.string().describe("What to find, close to the user's own words, complete in itself."),
+      other_queries: z.array(z.string()).max(7).optional().describe("The same question in 3 to 5 other wordings: the words that must have stood in the conversation (names of files, tools and errors, word stems), synonyms, English and the user's language. All are searched at once and merged into one list."),
       project: z.string().optional().describe("Folder path of a project (e.g., '/Users/me/my-app'), its dir_name, or a part of either."),
       session: z.string().optional().describe("session_id of one conversation, as list_sessions and search results show it."),
       branch: z.string().optional(),
@@ -39,6 +41,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
     async (args): Promise<ToolResult> => {
       return handleSearch(db, {
         query: args.query,
+        other_queries: args.other_queries,
         project: args.project,
         session: args.session,
         branch: args.branch,
@@ -52,11 +55,11 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
   // get_context tool
   server.tool(
     "get_context",
-    "Retrieve more conversation context around a specific search result. Use ONLY after calling search, when you need to see what was discussed before or after a result.",
+    "Open a search result: the whole passage, and what was said before and after it. Use ONLY after calling search, when its excerpt or the course of the conversation matters.",
     {
       chunk_id: z.number().int().positive(),
       direction: z.enum(["before", "after", "both"]).optional(),
-      count: z.number().int().positive().optional(),
+      count: z.number().int().nonnegative().optional().describe("Passages on each side, 1 by default, at most 10. 0: only the passage itself."),
     },
     async (args): Promise<ToolResult> => {
       return handleGetContext(db, {
@@ -128,4 +131,7 @@ export async function startServer(version: string = "0.0.0"): Promise<void> {
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
+
+  // After an update there is a new index to fill, once. Searches are answered meanwhile.
+  void fillCjkIndex(db);
 }

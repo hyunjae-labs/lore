@@ -2,12 +2,21 @@
   "tools": [
     {
       "name": "search",
-      "description": "Search through past Claude Code, OpenAI Codex CLI and Google Antigravity CLI (agy) conversations across all projects. Use when the user asks about previous discussions, past decisions, or anything from a prior conversation.",
+      "description": "Search through past Claude Code, OpenAI Codex CLI and Google Antigravity CLI (agy) conversations across all projects, by the words in them and by meaning. Use when the user asks about previous discussions, past decisions, or anything from a prior conversation. Each result shows the part of the passage that fits; get_context has all of it.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "query": {
-            "type": "string"
+            "type": "string",
+            "description": "What to find, close to the user's own words, complete in itself."
+          },
+          "other_queries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 7,
+            "description": "The same question in 3 to 5 other wordings: the words that must have stood in the conversation (names of files, tools and errors, word stems), synonyms, English and the user's language. All are searched at once and merged into one list."
           },
           "project": {
             "type": "string",
@@ -45,7 +54,7 @@
     },
     {
       "name": "get_context",
-      "description": "Retrieve more conversation context around a specific search result. Use ONLY after calling search, when you need to see what was discussed before or after a result.",
+      "description": "Open a search result: the whole passage, and what was said before and after it. Use ONLY after calling search, when its excerpt or the course of the conversation matters.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -63,7 +72,8 @@
           },
           "count": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "minimum": 0,
+            "description": "Passages on each side, 1 by default, at most 10. 0: only the passage itself."
           }
         },
         "required": [

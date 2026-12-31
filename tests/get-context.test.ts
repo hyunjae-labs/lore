@@ -116,11 +116,12 @@ describe("handleGetContext", () => {
     expect(parsed.anchor.content).toBe("Chunk content 2");
     expect(parsed.anchor.role).toBe("user"); // index 2 is even → user
 
-    // Default count is 3, but only 2 exist before index 2
-    expect(Array.isArray(parsed.before)).toBe(true);
-    expect(Array.isArray(parsed.after)).toBe(true);
-    expect(parsed.before.length).toBe(2);
-    expect(parsed.after.length).toBe(2);
+    // One on each side by default
+    expect(parsed.before.map((c: { chunk_id: number }) => c.chunk_id)).toEqual([chunkIds[1]]);
+    expect(parsed.after.map((c: { chunk_id: number }) => c.chunk_id)).toEqual([chunkIds[3]]);
+
+    const alone = JSON.parse((await handleGetContext(db, { chunk_id: chunkIds[2], count: 0 })).content[0].text);
+    expect([alone.anchor.content, alone.before, alone.after]).toEqual(["Chunk content 2", [], []]);
   });
 
   // ── 2. Respects direction "before" ────────────────────────────────────────

@@ -59,6 +59,8 @@ interface EvalQuery {
   id: string;
   category: string;
   query: string;
+  /** Other wordings, as the lore-search skill has Claude add them. */
+  other_queries: string[];
   params?: { project?: string; after?: string; before?: string; session?: string; branch?: string };
   target: TargetRef;
   stale?: TargetRef;
@@ -86,7 +88,7 @@ interface QueryOutcome {
   hasStale: boolean;
   staleRank: number | null;
   filterViolations: number;
-  top: Array<{ rank: number; session: string; turn_range: string; project_name: string }>;
+  top: Array<{ rank: number; session: string; turn_range: string; project: string }>;
 }
 
 function readJson<T>(path: string): T {
@@ -227,6 +229,66 @@ function summarizeByCategory(outcomes: QueryOutcome[]): Map<string, ReturnType<t
   return out;
 }
 
+/** Prints how the queries did and returns the same for the report file. */
+function report(outcomes: QueryOutcome[]) {
+  // Per-query lines
+  for (const o of outcomes) {
+    const rankText = o.rank === null ? "MISS" : `#${o.rank}`;
+    const staleText = !o.hasStale ? "" : o.staleRank === null ? "  stale:MISS" : `  stale:#${o.staleRank}`;
+    const warnText = o.filterViolations > 0 ? `  FILTER_VIOLATIONS:${o.filterViolations}` : "";
+    console.log(
+      `  ${o.id.padEnd(12)} ${o.category.padEnd(16)} ${rankText.padEnd(5)}${staleText}${warnText}  ${o.query}`,
+    );
+  }
+
+  console.log("");
+
+  const overall = summarize(outcomes);
+  const byCategory = summarizeByCategory(outcomes);
+
+  console.log("| category        | queries |   R@1  |   R@5  |   MRR  |");
+  console.log("|-----------------|---------|--------|--------|--------|");
+  for (const [cat, s] of byCategory) {
+    console.log(
+      `| ${cat.padEnd(15)} | ${String(s.queries).padStart(7)} | ${pct(s.r1 * s.queries, s.queries).padStart(6)} | ` +
+        `${pct(s.r5 * s.queries, s.queries).padStart(6)} | ${s.mrr.toFixed(3).padStart(6)} |`,
+    );
+  }
+  console.log(
+    `| ${"OVERALL".padEnd(15)} | ${String(overall.queries).padStart(7)} | ${pct(overall.r1 * overall.queries, overall.queries).padStart(6)} | ` +
+      `${pct(overall.r5 * overall.queries, overall.queries).padStart(6)} | ${overall.mrr.toFixed(3).padStart(6)} |`,
+  );
+
+  const staleCases = outcomes.filter((o) => o.hasStale);
+  const staleAbove = staleCases.filter((o) => o.staleRank !== null && (o.rank === null || o.staleRank < o.rank));
+  const staleInTop5 = staleCases.filter((o) => o.staleRank !== null && o.staleRank <= 5);
+  const violationTotal = outcomes.reduce((s, o) => s + o.filterViolations, 0);
+
+  console.log("");
+  console.log(`R@1 ${(overall.r1 * 100).toFixed(1)}%  R@5 ${(overall.r5 * 100).toFixed(1)}%  MRR ${overall.mrr.toFixed(3)}`);
+  console.log(`stale decision ranked above target: ${staleAbove.length}/${staleCases.length}`);
+  console.log(`stale decision in top-5        : ${staleInTop5.length}/${staleCases.length}`);
+  console.log(`filter violations              : ${violationTotal}`);
+
+  return {
+    overall: { queries: overall.queries, r_at_1: overall.r1, r_at_5: overall.r5, mrr: overall.mrr },
+    by_category: Object.fromEntries(
+      [...byCategory].map(([cat, s]) => [cat, { queries: s.queries, r_at_1: s.r1, r_at_5: s.r5, mrr: s.mrr }]),
+    ),
+    stale: { cases: staleCases.length, above_target: staleAbove.length, in_top_5: staleInTop5.length },
+    filter_violations: violationTotal,
+    queries: outcomes.map((o) => ({
+      id: o.id,
+      category: o.category,
+      query: o.query,
+      rank: o.rank,
+      stale_rank: o.staleRank,
+      filter_violations: o.filterViolations,
+      top3: o.top,
+    })),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -302,9 +364,13 @@ async function main(): Promise<number> {
       if (q.stale) staleChunks.set(q.id, new Set(chunksForTurn(db, q.stale)));
     }
 
-    const outcomes: QueryOutcome[] = [];
-    for (const q of queryFile.queries) {
-      const response = await handleSearch(db, { query: q.query, limit: TOP_K, ...(q.params ?? {}) });
+    const search = async (q: EvalQuery, otherWordings: boolean): Promise<QueryOutcome> => {
+      const response = await handleSearch(db!, {
+        query: q.query,
+        ...(otherWordings ? { other_queries: q.other_queries } : {}),
+        limit: TOP_K,
+        ...(q.params ?? {}),
+      });
       const body = JSON.parse(response.content[0].text);
       if (body.status !== "ok") throw new Error(`search failed for ${q.id}: ${response.content[0].text}`);
 
@@ -313,7 +379,7 @@ async function main(): Promise<number> {
         session_id: string;
         timestamp: string | null;
         branch: string | null;
-        project_name: string;
+        project: string;
         turn_range: string;
       }> = body.results ?? [];
 
@@ -333,14 +399,14 @@ async function main(): Promise<number> {
       const p = q.params ?? {};
       let filterViolations = 0;
       for (const r of results) {
-        if (p.project && !r.project_name.toLowerCase().includes(p.project.toLowerCase())) filterViolations++;
+        if (p.project && !r.project.toLowerCase().includes(p.project.toLowerCase())) filterViolations++;
         if (p.after && (r.timestamp ?? "") < p.after) filterViolations++;
         if (p.before && (r.timestamp ?? "") > p.before) filterViolations++;
         if (p.session && r.session_id !== p.session) filterViolations++;
         if (p.branch && r.branch !== p.branch) filterViolations++;
       }
 
-      outcomes.push({
+      return {
         id: q.id,
         category: q.category,
         query: q.query,
@@ -353,73 +419,28 @@ async function main(): Promise<number> {
           rank: i + 1,
           session: r.session_id,
           turn_range: r.turn_range,
-          project_name: r.project_name,
+          project: r.project,
         })),
-      });
+      };
+    };
+
+    const runs: Record<string, ReturnType<typeof report>> = {};
+    for (const otherWordings of [false, true]) {
+      console.log(otherWordings ? "\n## The query and its other wordings\n" : "## The query alone\n");
+      const outcomes: QueryOutcome[] = [];
+      for (const q of queryFile.queries) outcomes.push(await search(q, otherWordings));
+      runs[otherWordings ? "with_other_queries" : "query_alone"] = report(outcomes);
     }
-
-    // Per-query lines
-    for (const o of outcomes) {
-      const rankText = o.rank === null ? "MISS" : `#${o.rank}`;
-      const staleText = !o.hasStale ? "" : o.staleRank === null ? "  stale:MISS" : `  stale:#${o.staleRank}`;
-      const warnText = o.filterViolations > 0 ? `  FILTER_VIOLATIONS:${o.filterViolations}` : "";
-      console.log(
-        `  ${o.id.padEnd(12)} ${o.category.padEnd(16)} ${rankText.padEnd(5)}${staleText}${warnText}  ${o.query}`,
-      );
-    }
-
-    console.log("");
-
-    const overall = summarize(outcomes);
-    const byCategory = summarizeByCategory(outcomes);
-
-    console.log("| category        | queries |   R@1  |   R@5  |   MRR  |");
-    console.log("|-----------------|---------|--------|--------|--------|");
-    for (const [cat, s] of byCategory) {
-      console.log(
-        `| ${cat.padEnd(15)} | ${String(s.queries).padStart(7)} | ${pct(s.r1 * s.queries, s.queries).padStart(6)} | ` +
-          `${pct(s.r5 * s.queries, s.queries).padStart(6)} | ${s.mrr.toFixed(3).padStart(6)} |`,
-      );
-    }
-    console.log(
-      `| ${"OVERALL".padEnd(15)} | ${String(overall.queries).padStart(7)} | ${pct(overall.r1 * overall.queries, overall.queries).padStart(6)} | ` +
-        `${pct(overall.r5 * overall.queries, overall.queries).padStart(6)} | ${overall.mrr.toFixed(3).padStart(6)} |`,
-    );
-
-    const staleCases = outcomes.filter((o) => o.hasStale);
-    const staleAbove = staleCases.filter((o) => o.staleRank !== null && (o.rank === null || o.staleRank < o.rank));
-    const staleInTop5 = staleCases.filter((o) => o.staleRank !== null && o.staleRank <= 5);
-    const violationTotal = outcomes.reduce((s, o) => s + o.filterViolations, 0);
-
-    console.log("");
-    console.log(`R@1 ${(overall.r1 * 100).toFixed(1)}%  R@5 ${(overall.r5 * 100).toFixed(1)}%  MRR ${overall.mrr.toFixed(3)}`);
-    console.log(`stale decision ranked above target: ${staleAbove.length}/${staleCases.length}`);
-    console.log(`stale decision in top-5        : ${staleInTop5.length}/${staleCases.length}`);
-    console.log(`filter violations              : ${violationTotal}`);
 
     if (outPath) {
-      const report = {
+      const written = {
         generated_at: new Date().toISOString(),
         embedding_model: model,
         corpus: { projects: projectCount, sessions: sessionCount, chunks: chunkCount },
         top_k: TOP_K,
-        overall: { queries: overall.queries, r_at_1: overall.r1, r_at_5: overall.r5, mrr: overall.mrr },
-        by_category: Object.fromEntries(
-          [...byCategory].map(([cat, s]) => [cat, { queries: s.queries, r_at_1: s.r1, r_at_5: s.r5, mrr: s.mrr }]),
-        ),
-        stale: { cases: staleCases.length, above_target: staleAbove.length, in_top_5: staleInTop5.length },
-        filter_violations: violationTotal,
-        queries: outcomes.map((o) => ({
-          id: o.id,
-          category: o.category,
-          query: o.query,
-          rank: o.rank,
-          stale_rank: o.staleRank,
-          filter_violations: o.filterViolations,
-          top3: o.top,
-        })),
+        ...runs,
       };
-      writeFileSync(outPath, JSON.stringify(report, null, 2) + "\n", "utf-8");
+      writeFileSync(outPath, JSON.stringify(written, null, 2) + "\n", "utf-8");
       console.log(`\nreport written to ${outPath}`);
     }
 

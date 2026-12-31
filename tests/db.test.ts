@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { getDb, closeDb } from "../src/db/index.js";
 import {
   upsertProject,
@@ -6,8 +6,9 @@ import {
   insertChunkWithVector,
   getAdjacentChunks,
   deleteSessionChunks,
-  vectorSearch,
+  searchChunks,
 } from "../src/db/queries.js";
+import { cjkIndexReady, fillCjkIndex } from "../src/db/cjk.js";
 import Database from "better-sqlite3";
 
 describe("Database", () => {
@@ -300,7 +301,7 @@ describe("Database", () => {
     });
   });
 
-  describe("vectorSearch", () => {
+  describe("searchChunks", () => {
     let projectId: number;
     let sessionId: number;
 
@@ -338,7 +339,7 @@ describe("Database", () => {
 
     it("returns results sorted by score descending", () => {
       const query = new Float32Array(384).fill(0.9);
-      const results = vectorSearch(db, { embedding: query, limit: 3 });
+      const results = searchChunks(db, { queries: [{ text: "", embedding: query }], limit: 3 }).results;
 
       expect(results.length).toBeGreaterThan(0);
       // Results should be sorted by score descending
@@ -349,13 +350,13 @@ describe("Database", () => {
 
     it("respects limit", () => {
       const query = new Float32Array(384).fill(0.5);
-      const results = vectorSearch(db, { embedding: query, limit: 1 });
+      const results = searchChunks(db, { queries: [{ text: "", embedding: query }], limit: 1 }).results;
       expect(results.length).toBeLessThanOrEqual(1);
     });
 
     it("includes project and session metadata", () => {
       const query = new Float32Array(384).fill(0.9);
-      const results = vectorSearch(db, { embedding: query, limit: 3 });
+      const results = searchChunks(db, { queries: [{ text: "", embedding: query }], limit: 3 }).results;
 
       if (results.length > 0) {
         expect(results[0].project_name).toBe("Search Test");
@@ -367,7 +368,7 @@ describe("Database", () => {
 
     it("includes has_more_before and has_more_after flags", () => {
       const query = new Float32Array(384).fill(0.5);
-      const results = vectorSearch(db, { embedding: query, limit: 3 });
+      const results = searchChunks(db, { queries: [{ text: "", embedding: query }], limit: 3 }).results;
 
       if (results.length > 0) {
         expect(typeof results[0].has_more_before).toBe("boolean");
@@ -377,7 +378,7 @@ describe("Database", () => {
 
     it("includes turn_range string", () => {
       const query = new Float32Array(384).fill(0.9);
-      const results = vectorSearch(db, { embedding: query, limit: 3 });
+      const results = searchChunks(db, { queries: [{ text: "", embedding: query }], limit: 3 }).results;
 
       if (results.length > 0) {
         expect(typeof results[0].turn_range).toBe("string");
@@ -426,9 +427,8 @@ describe("Database", () => {
 
       const query = new Float32Array(384).fill(0.95);
       // limit 1 -> global window is the top 5, which contains only decoys.
-      const results = vectorSearch(db, {
-        embedding: query,
-        query: "zzzz-no-fts-match",
+      const { results } = searchChunks(db, {
+        queries: [{ text: "zzzz-no-fts-match", embedding: query }],
         limit: 1,
         projectName: "Filter Target Project",
       });
@@ -445,9 +445,8 @@ describe("Database", () => {
         insertChunkWithVector(db, { session_id, chunk_index: 0, role: "user", content: dir, embedding: new Float32Array(384).fill(0.5) });
       }
 
-      const results = vectorSearch(db, {
-        embedding: new Float32Array(384).fill(0.5),
-        query: "zzzz-no-fts-match",
+      const { results } = searchChunks(db, {
+        queries: [{ text: "zzzz-no-fts-match", embedding: new Float32Array(384).fill(0.5) }],
         limit: 5,
         projectName: "/Users/mina/work/shop_api",
       });
@@ -493,11 +492,12 @@ describe("Database", () => {
       });
 
       const query = new Float32Array(384).fill(0.95);
-      const base = { embedding: query, query: "zzzz-no-fts-match", limit: 1 };
+      const first = (filter: { sessionId?: string; branch?: string; after?: string }) =>
+        searchChunks(db, { queries: [{ text: "zzzz-no-fts-match", embedding: query }], limit: 1, ...filter }).results[0].id;
 
-      expect(vectorSearch(db, { ...base, sessionId: "meta-target-session" })[0].id).toBe(targetId);
-      expect(vectorSearch(db, { ...base, branch: "feature/target" })[0].id).toBe(targetId);
-      expect(vectorSearch(db, { ...base, after: "2024-05-01" })[0].id).toBe(targetId);
+      expect(first({ sessionId: "meta-target-session" })).toBe(targetId);
+      expect(first({ branch: "feature/target" })).toBe(targetId);
+      expect(first({ after: "2024-05-01" })).toBe(targetId);
     });
 
     it("applies a before filter before candidate truncation", () => {
@@ -536,15 +536,125 @@ describe("Database", () => {
         timestamp: "2024-06-01T00:00:00Z",
       });
 
-      const results = vectorSearch(db, {
-        embedding: new Float32Array(384).fill(0.95),
-        query: "zzzz-no-fts-match",
+      const { results } = searchChunks(db, {
+        queries: [{ text: "zzzz-no-fts-match", embedding: new Float32Array(384).fill(0.95) }],
         limit: 1,
         before: "2024-07-01",
       });
 
       expect(results).toHaveLength(1);
       expect(results[0].id).toBe(targetId);
+    });
+
+    describe("one list for several queries", () => {
+      const vector = (...values: number[]) => {
+        const v = new Float32Array(384);
+        v.set(values);
+        return v;
+      };
+      const add = (content: string, index: number, embedding = vector(1), timestamp?: string) =>
+        insertChunkWithVector(db, { session_id: sessionId, chunk_index: index, role: "turn", content, embedding, timestamp });
+
+      it("a passage that several wordings find comes before one that a single wording finds", () => {
+        const single = add("payment webhook arrives", 10);
+        const both = add("결제 웹훅 duplicate delivery", 11);
+        const { results } = searchChunks(db, {
+          queries: [{ text: "webhook payment duplicate" }, { text: "결제 웹훅" }, { text: "duplicate delivery" }],
+          limit: 5,
+        });
+        expect(results.map((r) => r.id).slice(0, 2)).toEqual([both, single]);
+      });
+
+      it("copies of a passage take one place, however many there are", () => {
+        const text = `the retry limit of the export ${"and so on ".repeat(60)}`;
+        for (let i = 0; i < 80; i++) add(i % 2 ? text : `${text}\n\nUser: go on`, 100 + i, vector(1, 0.001)); // half of them go on
+        const other = add("another passage about something else", 300, vector(1, 0.5));
+        const { results } = searchChunks(db, { queries: [{ text: "", embedding: vector(1) }], limit: 20 });
+        expect(results.filter((r) => r.content.startsWith("the retry limit"))).toHaveLength(1);
+        expect(results.map((r) => r.id)).toContain(other); // behind 80 nearer ones
+      });
+
+      it("the longest copy stands for all: it has what was said later", () => {
+        const start = "User: which queue do we take?\n\nAssistant: number 2, a Postgres table";
+        const original = add(start, 305, vector(1));
+        const resumed = add(`${start}\n\nUser: go on\n\nAssistant: settled on BullMQ`, 306, vector(0, 1));
+        const { results } = searchChunks(db, { queries: [{ text: "which queue", embedding: vector(1) }], limit: 5 });
+        expect(results.map((r) => r.id)).toContain(resumed);
+        expect(results.map((r) => r.id)).not.toContain(original);
+      });
+
+      it("a chunk with words of both indexes is found though many have one of them more often", async () => {
+        const rest = "다른 이야기와 other words ".repeat(5);
+        for (let i = 0; i < 450; i++) add(`redis redis redis ${rest} ${i}`, 600 + i);
+        for (let i = 0; i < 450; i++) add(`캐시 캐시 캐시 ${rest} ${i}`, 1100 + i);
+        const both = add(`redis 캐시 ${rest}`, 1600);
+        await fillCjkIndex(db);
+        const { results } = searchChunks(db, { queries: [{ text: "redis 캐시" }], limit: 1 });
+        expect(results[0].id).toBe(both);
+      });
+
+      it("each wording goes with its own vector, and the filter applies to words and vectors", () => {
+        const byWord = add("ledger export", 1700, vector(0, 0, 1));
+        const byMeaning = add("completely different text", 1701, vector(0, 1));
+        const otherSession = upsertSession(db, { project_id: projectId, session_id: "other-session", jsonl_path: "/o" });
+        insertChunkWithVector(db, { session_id: otherSession, chunk_index: 0, role: "turn", content: "ledger export elsewhere", embedding: vector(0, 1) });
+        const errors = vi.spyOn(console, "error");
+        const { results } = searchChunks(db, {
+          queries: [{ text: "ledger", embedding: vector(0, 0, 1) }, { text: "nowhere", embedding: vector(0, 1) }],
+          limit: 2,
+          sessionId: "search-session",
+        });
+        expect(results.map((r) => r.id)).toEqual([byWord, byMeaning]);
+        expect(errors).not.toHaveBeenCalled();
+        errors.mockRestore();
+      });
+
+      it("the same long request with two answers is two passages", () => {
+        const asked = `User: ${"the same long bug report ".repeat(40)}\n\nAssistant: `;
+        const failed = add(`${asked}A Redis lock did not help.`, 310);
+        const solved = add(`${asked}The idempotency_key in PostgreSQL solved it.`, 311);
+        const { results } = searchChunks(db, { queries: [{ text: "bug report" }, { text: "idempotency_key PostgreSQL" }], limit: 5 });
+        expect(results.map((r) => r.id)).toEqual([solved, failed]);
+      });
+
+      it("chunks that are gone but still in the word index take no places", () => {
+        const gone = Array.from({ length: 70 }, (_, i) => add(`결제 웹훅 ${i}`, 320 + i));
+        const kept = [add("결제 웹훅 재시도, 그리고 다른 여러 가지 이야기", 390), add("환불 웹훅 이야기와 다른 여러 가지", 391)];
+        expect(cjkIndexReady(db)).toBe(true);
+        for (const id of gone) db.prepare("DELETE FROM chunks WHERE id = ?").run(id);
+        db.exec("DELETE FROM chunks_cjk_todo"); // as if the DB were locked, so that they cannot be taken out
+        const { results, words } = searchChunks(db, { queries: [{ text: "결제 웹훅" }], limit: 2 });
+        expect(results.map((r) => [r.id, r.score])).toEqual([[kept[0], 1], [kept[1], expect.any(Number)]]);
+        for (const weight of words.values()) expect(weight).toBeGreaterThan(0);
+      });
+
+      it("goes on by meaning when the word index is damaged", () => {
+        const id = add("ledger export", 480, vector(1));
+        db.exec("DROP TABLE chunks_fts");
+        const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+        const { results } = searchChunks(db, { queries: [{ text: "ledger", embedding: vector(1) }], limit: 10 });
+        expect(results.map((r) => r.id)).toContain(id);
+        expect(errors).toHaveBeenCalledWith(expect.stringContaining("Word search failed"));
+        errors.mockRestore();
+      });
+
+      it("returns the weight of each word that occurs, the rare one with more", () => {
+        for (let i = 0; i < 20; i++) add(`common words ${i}`, 400 + i);
+        add("common hugepages", 450);
+        const { words } = searchChunks(db, { queries: [{ text: "common hugepages nowhere" }], limit: 5 });
+        expect([...words.keys()].sort()).toEqual(["common", "hugepages"]);
+        expect(words.get("hugepages")!).toBeGreaterThan(words.get("common")!);
+      });
+
+      it("prefers the newer of two equal passages", () => {
+        // The newer one is behind in every ranking (its id is lower), but only by a place
+        const recent = add("ledger export runs nightly, second version", 501, vector(0, 1), "2024-12-01T00:00:00Z");
+        const old = add("ledger export runs nightly, first version", 500, vector(0, 1), "2023-01-01T00:00:00Z");
+        const ids = (recencyBoost?: number) =>
+          searchChunks(db, { queries: [{ text: "ledger export" }], limit: 2, recencyBoost }).results.map((r) => r.id);
+        expect(ids(0)).toEqual([old, recent]);
+        expect(ids(0.06)).toEqual([recent, old]);
+      });
     });
 
     describe("keyword weighting", () => {
@@ -585,27 +695,35 @@ describe("Database", () => {
         return v;
       };
 
+      const search = (text: string, limit: number, embedding: Float32Array | null = queryVector()) =>
+        searchChunks(db, { queries: [{ text, embedding }], limit, recencyBoost: 0 }).results.map((r) => r.id);
+
       it("finds the chunk with the one rare word of a conversational question", () => {
         const target = add("hugepages 설정을 2MB로 바꿈", [0, 0, 1]);
-        const results = vectorSearch(db, { embedding: queryVector(), query, limit: 5, recencyBoost: 0 });
-        expect(results.map((r) => r.id)).toContain(target);
+        expect(search(query, 5)).toContain(target);
+        expect(search(query, 5, null)[0]).toBe(target); // by its words alone it comes first
       });
 
-      it("ignores hits that match only a common word", () => {
-        add("hugepages 설정을 2MB로 바꿈", [0, 0, 1]);
+      it("puts hits that match only a common word behind", () => {
+        const target = add("hugepages 설정을 2MB로 바꿈", [0, 0, 1]);
         const noise = add("어떻게", [0, 0, 1]);
-        const results = vectorSearch(db, { embedding: queryVector(), query, limit: 10, recencyBoost: 0 });
-        expect(results.map((r) => r.id)).not.toContain(noise);
+        const found = search(query, 10);
+        expect(found).toContain(target);
+        expect(found).not.toContain(noise);
       });
 
-      it("keeps weak matches in keyword-only search (embedding omitted)", () => {
+      it("a long chunk with the rare word comes before a short one with two common words", () => {
+        for (let i = 0; i < 160; i++) add(`unrelated text number ${i} ${"about something else ".repeat(6)}`, [0, 1]);
+        for (let i = 0; i < 40; i++) add(`alpha beta number ${i} ${"about something else ".repeat(6)}`, [0, 1]);
+        const short = add("alpha beta", [0, 1]);
+        const target = add(`hugepages ${"and a longer explanation ".repeat(6)}`, [0, 1]);
+        const found = search("alpha beta hugepages", 10, null);
+        expect(found.slice(0, 2)).toEqual([target, short]);
+      });
+
+      it("keeps weak matches in keyword-only search (without an embedding)", () => {
         const target = add("retry only unrelated words", [0, 0, 1]);
-        const results = vectorSearch(db, {
-          query: "retry 지난번에 관련해서 잡담 어떻게 했었지",
-          limit: 100,
-          recencyBoost: 0,
-        });
-        expect(results.map((r) => r.id)).toContain(target);
+        expect(search("retry 지난번에 관련해서 잡담 어떻게 했었지", 100, null)).toContain(target);
       });
     });
   });

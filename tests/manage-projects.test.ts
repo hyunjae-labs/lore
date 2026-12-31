@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import { getSessionCount, upsertProject, upsertSession } from "../src/db/queries.js";
 import { SCHEMA_SQL, VEC_TABLE_SQL, FTS_TABLE_SQL } from "../src/db/schema.js";
+import { createCjkIndex, fillCjkIndex } from "../src/db/cjk.js";
 import { handleManageProjects } from "../src/tools/manage-projects.js";
 import { loadUserConfig, saveUserConfig } from "../src/config.js";
 
@@ -16,6 +17,7 @@ function makeDb(): Database.Database {
   db.exec(SCHEMA_SQL);
   db.exec(VEC_TABLE_SQL);
   db.exec(FTS_TABLE_SQL);
+  createCjkIndex(db);
   return db;
 }
 
@@ -108,6 +110,18 @@ describe("manage_projects", () => {
 
     const config = loadUserConfig();
     expect(config.excluded_projects).toContain("-Users-test-alpha");
+    db.close();
+  });
+
+  it("exclude takes the conversations out of the word index too", async () => {
+    const db = makeDb();
+    addIndexed(db, "-Users-test-alpha", "a1");
+    db.exec("INSERT INTO chunks (session_id, chunk_index, role, content) SELECT id, 0, 'turn', '초기설정을' FROM sessions");
+    await fillCjkIndex(db);
+    const indexed = () => db.prepare("SELECT COUNT(*) FROM chunks_cjk_docsize").pluck().get();
+    expect(indexed()).toBe(1);
+    await handleManageProjects(db, { action: "exclude", projects: ["-Users-test-alpha"] });
+    await vi.waitFor(() => expect(indexed()).toBe(0));
     db.close();
   });
 

@@ -2,12 +2,15 @@ import type Database from "better-sqlite3";
 import { CONFIG } from "../config.js";
 import { getEmbedder } from "../embedder/index.js";
 import { getDbEmbeddingPreset } from "../db/meta.js";
-import { getIndexedSessionCount, vectorSearch } from "../db/queries.js";
+import { getIndexedSessionCount, searchChunks } from "../db/queries.js";
 import type { SearchResult } from "../db/queries.js";
+import { excerpt } from "./excerpt.js";
 import { toolResult, toolError } from "./helpers.js";
 
 export interface SearchParams {
   query: string;
+  /** Other wordings of the same question. */
+  other_queries?: string[];
   project?: string;
   session?: string;
   branch?: string;
@@ -30,39 +33,36 @@ interface SearchResponse {
 interface FormattedResult {
   chunk_id: number;
   score: number;
+  /** The part of the passage that fits; get_context has all of it. */
   content: string;
-  role: string;
   session_id: string;
   project: string;
-  project_name: string;
   branch: string | null;
   timestamp: string | null;
-  model: string | null;
-  intent: string | null;
   turn_range: string;
   has_more_before: boolean;
   has_more_after: boolean;
 }
 
-function formatResult(r: SearchResult): FormattedResult {
+/** Characters of a passage in a result. The best ones get more: there the answer often is. */
+const EXCERPT = 450;
+const LONG_EXCERPT = 900;
+const LONG_EXCERPTS = 2;
+
+function formatResult(r: SearchResult, content: string): FormattedResult {
   return {
     chunk_id: r.id,
     score: r.score,
-    content: r.content,
-    role: r.role,
+    content,
     session_id: r.session_uuid,
     project: r.project_path,
-    project_name: r.project_name,
     branch: r.branch,
     timestamp: r.timestamp,
-    model: r.model,
-    intent: r.intent,
     turn_range: r.turn_range,
     has_more_before: r.has_more_before,
     has_more_after: r.has_more_after,
   };
 }
-
 
 const DATE_FORMAT = /^\d{4}-\d{2}(-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?)?$/;
 
@@ -106,26 +106,26 @@ export async function handleSearch(
   // 3. Check if we have any indexed data
   const indexedCount = getIndexedSessionCount(db);
 
-  // 4. Embed the query with the model this DB was built with (and its prefix).
+  // 4. Embed the queries with the model this DB was built with (and its prefix).
   //    If the embedder cannot load or fails while embedding, degrade to
   //    keyword-only (FTS5) search instead of failing the whole query.
-  let embedding: Float32Array | null = null;
+  const queries = [...new Set([params.query, ...(params.other_queries ?? [])].map((query) => query.trim()))].filter(Boolean);
+  let embeddings: Float32Array[] | null = null;
   let warning: string | undefined;
   try {
     const preset = getDbEmbeddingPreset(db);
     const embedder = await getEmbedder(preset);
-    embedding = await embedder.embed(preset.queryPrefix + params.query);
+    embeddings = await embedder.embedBatch(queries.map((query) => preset.queryPrefix + query));
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.error(`[lore] Embedding failed, falling back to FTS5 keyword search: ${reason}`);
     warning = "Semantic embedding unavailable; results are from keyword (FTS5) search only.";
   }
 
-  // 5. Hybrid search (vector + FTS5/BM25 with RRF), or FTS5-only fallback
-  const results = vectorSearch(db, {
-    embedding,
-    query: params.query,
-    limit,
+  // 5. Hybrid search (vectors + BM25 with RRF), or BM25 only as the fallback
+  const { results, words } = searchChunks(db, {
+    queries: queries.map((text, i) => ({ text, embedding: embeddings?.[i] })),
+    limit: limit * 2,
     projectName: params.project,
     sessionId: params.session,
     branch: params.branch,
@@ -133,8 +133,17 @@ export async function handleSearch(
     before,
   });
 
-  // 6. Format results
-  const formatted = results.map(formatResult);
+  // 6. Format results. Passages with a text in common (a skill, a repeated request) differ only
+  //    elsewhere: when the same part of them fits, it is shown once.
+  const formatted: FormattedResult[] = [];
+  const shown = new Set<string>();
+  for (const r of results) {
+    if (formatted.length === limit) break;
+    const part = excerpt(r.content, words, EXCERPT);
+    if (shown.has(part)) continue;
+    shown.add(part);
+    formatted.push(formatResult(r, formatted.length < LONG_EXCERPTS ? excerpt(r.content, words, LONG_EXCERPT) : part));
+  }
 
   const queryTimeMs = Date.now() - startTime;
 
@@ -143,7 +152,7 @@ export async function handleSearch(
     query: params.query,
     query_time_ms: queryTimeMs,
     total_indexed_sessions: indexedCount,
-    mode: embedding ? "hybrid" : "fts_fallback",
+    mode: embeddings ? "hybrid" : "fts_fallback",
     ...(warning ? { warning } : {}),
     result_count: formatted.length,
     results: formatted,

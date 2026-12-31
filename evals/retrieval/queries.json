@@ -19,30 +19,35 @@
       "id": "exact-01",
       "category": "exact",
       "query": "SQLSTATE 23505 payments_idempotency_key_key",
+      "other_queries": ["duplicate key value violates unique constraint", "payments_idempotency_key_key", "중복 결제 키 충돌", "idempotency key insert conflict", "멱등성 키 unique 제약 위반"],
       "target": { "session": "checkout-idempotency-01", "turn": 1 }
     },
     {
       "id": "exact-02",
       "category": "exact",
       "query": "ERR_OSSL_EVP_UNSUPPORTED Node 20 Vite",
+      "other_queries": ["error:0308010C digital envelope routines::unsupported", "NODE_OPTIONS --openssl-legacy-provider", "vite.config 빌드 OpenSSL 오류", "Node 20 업그레이드 빌드 실패", "md4 hash unsupported"],
       "target": { "session": "docs-openssl-error-01", "turn": 1 }
     },
     {
       "id": "exact-03",
       "category": "exact",
       "query": "ZoneInfoNotFoundError Asia/Seoul tzdata Docker",
+      "other_queries": ["No time zone found with key Asia/Seoul", "pip install tzdata slim image", "도커 타임존 에러", "python zoneinfo container", "Dockerfile alpine timezone 설정"],
       "target": { "session": "shipping-timezone-01", "turn": 2 }
     },
     {
       "id": "exact-04",
       "category": "exact",
       "query": "ERROR_LOCKOUT BiometricPrompt fallback PIN",
+      "other_queries": ["ERROR_LOCKOUT_PERMANENT", "setAllowedAuthenticators DEVICE_CREDENTIAL", "지문 인증 잠김 PIN 대체", "biometric too many attempts", "생체인증 실패 비밀번호 폴백"],
       "target": { "session": "mobile-biometric-lockout-01", "turn": 1 }
     },
     {
       "id": "exact-05",
       "category": "exact",
       "query": "SQLITE_BUSY database is locked WAL busy_timeout",
+      "other_queries": ["PRAGMA journal_mode=WAL", "PRAGMA busy_timeout", "DB 잠김 오류", "sqlite concurrent writes", "동시 쓰기 락 충돌"],
       "target": { "session": "inventory-sqlite-lock-01", "turn": 1 }
     },
 
@@ -50,30 +55,35 @@
       "id": "semantic-01",
       "category": "semantic",
       "query": "keeping the interface responsive when a warehouse lists tens of thousands of products",
+      "other_queries": ["FlatList virtualization large product list", "상품 목록 렌더링 성능", "수만 개 SKU 스크롤 버벅임", "pagination lazy loading inventory", "UI freeze 가상 스크롤"],
       "target": { "session": "inventory-table-render-01", "turn": 1 }
     },
     {
       "id": "semantic-02",
       "category": "semantic",
       "query": "making sure the shopping basket and the final receipt show the same total amount",
+      "other_queries": ["cart total mismatch receipt", "장바구니 영수증 금액 불일치", "rounding tax discount calculation", "server-side price calculation", "반올림 합계 오차"],
       "target": { "session": "checkout-tax-rounding-01", "turn": 1 }
     },
     {
       "id": "semantic-03",
       "category": "semantic",
       "query": "the safest place to keep the credential that lets the app stay signed in",
+      "other_queries": ["refresh token secure storage", "Keychain Keystore", "리프레시 토큰 저장 위치", "expo-secure-store AsyncStorage", "로그인 유지 토큰 보관"],
       "target": { "session": "mobile-token-storage-01", "turn": 2 }
     },
     {
       "id": "semantic-04",
       "category": "semantic",
       "query": "how the app avoids showing an error message when someone swipes the fingerprint sheet away",
+      "other_queries": ["BiometricPrompt ERROR_USER_CANCELED", "ERROR_NEGATIVE_BUTTON", "지문 인증 취소 에러 무시", "user dismisses biometric dialog", "생체인증 창 닫기 처리"],
       "target": { "session": "mobile-biometric-lockout-01", "turn": 2 }
     },
     {
       "id": "semantic-05",
       "category": "semantic",
       "query": "what happens when the currency rate provider returns errors during the nightly payout run",
+      "other_queries": ["exchange rate API 5xx payout batch", "환율 API 오류 정산", "FX rate fallback cache", "nightly settlement job failure", "환율 제공자 장애 재시도"],
       "target": { "session": "settlement-fx-cache-01", "turn": 3 }
     },
 
@@ -81,24 +91,28 @@
       "id": "korean-01",
       "category": "korean",
       "query": "정산 배치가 중간에 죽었을 때 어디서부터 다시 시작해야 하는지",
+      "other_queries": ["settlement batch resume checkpoint", "정산 배치 재시작", "crash recovery cursor", "배치 중단 재실행 중복 지급", "payout job restart idempotent"],
       "target": { "session": "settlement-idempotent-run-01", "turn": 2 }
     },
     {
       "id": "korean-02",
       "category": "korean",
       "query": "환율 API가 실패하면 캐시해 둔 환율을 언제까지 써도 된다고 했지?",
+      "other_queries": ["exchange rate cache TTL", "stale rate fallback", "환율 캐시 유효시간", "FX API 장애", "최대 허용 캐시 시간"],
       "target": { "session": "settlement-fx-cache-01", "turn": 3 }
     },
     {
       "id": "korean-03",
       "category": "korean",
       "query": "안드로이드에서 지문 인증이 잠겼을 때 앱은 어떻게 동작해야 해?",
+      "other_queries": ["BiometricPrompt ERROR_LOCKOUT", "Android fingerprint lockout behavior", "생체인증 잠금 PIN 폴백", "ERROR_LOCKOUT_PERMANENT", "지문 시도 초과"],
       "target": { "session": "mobile-biometric-lockout-01", "turn": 1 }
     },
     {
       "id": "korean-04",
       "category": "korean",
       "query": "토큰 갱신 요청이 여러 개 동시에 들어올 때 앱이 어떻게 처리하지?",
+      "other_queries": ["concurrent token refresh race condition", "refresh token mutex single-flight", "axios interceptor 401 queue", "토큰 재발급 중복 요청", "refreshPromise 공유"],
       "target": { "session": "mobile-token-storage-01", "turn": 3 }
     },
 
@@ -106,6 +120,7 @@
       "id": "project-01",
       "category": "project-filter",
       "query": "webhook signature verification timestamp replay window",
+      "other_queries": ["HMAC signature timestamp tolerance", "replay attack 방지", "웹훅 서명 검증", "signature mismatch webhook", "타임스탬프 허용 시간 5분"],
       "params": { "project": "shipping-tracker" },
       "target": { "session": "shipping-webhook-hmac-01", "turn": 1 }
     },
@@ -113,6 +128,7 @@
       "id": "project-02",
       "category": "project-filter",
       "query": "webhook signature verification timestamp replay window",
+      "other_queries": ["HMAC signature timestamp tolerance", "replay attack 방지", "웹훅 서명 검증", "checkout_webhook.py signature mismatch", "타임스탬프 허용 시간"],
       "params": { "project": "checkout-api" },
       "target": { "session": "checkout-webhook-verify-01", "turn": 1 }
     },
@@ -120,6 +136,7 @@
       "id": "project-03",
       "category": "project-filter",
       "query": "idempotent retry unique constraint duplicate payouts",
+      "other_queries": ["duplicate payout unique index", "중복 지급 방지", "ON CONFLICT DO NOTHING", "멱등 재시도 unique 제약", "SQLSTATE 23505 payouts"],
       "params": { "project": "settlement-batch" },
       "target": { "session": "settlement-idempotent-run-01", "turn": 1 }
     },
@@ -127,6 +144,7 @@
       "id": "project-04",
       "category": "project-filter",
       "query": "exponential backoff retry attempts after too many requests",
+      "other_queries": ["429 Too Many Requests retry", "지수 백오프 재시도 횟수", "max retries jitter", "Retry-After header", "rate limit 재시도"],
       "params": { "project": "shipping-tracker" },
       "target": { "session": "shipping-rate-limit-01", "turn": 1 }
     },
@@ -135,6 +153,7 @@
       "id": "changed-01",
       "category": "changed-decision",
       "query": "What is the current plan for the failed-payment retry queue infrastructure?",
+      "other_queries": ["failed payment retry queue", "결제 실패 재시도 큐", "dead letter queue SQS Redis", "retry worker infrastructure decision", "재처리 큐 인프라 계획"],
       "target": { "session": "checkout-retry-queue-01", "turn": 3 },
       "stale": { "session": "checkout-retry-queue-01", "turn": 1 }
     },
@@ -142,6 +161,7 @@
       "id": "changed-02",
       "category": "changed-decision",
       "query": "Where did we finally decide to store the refresh token in the React Native app?",
+      "other_queries": ["refresh token Keychain Keystore", "react-native-keychain", "expo-secure-store AsyncStorage", "리프레시 토큰 저장", "토큰 보관 결정"],
       "target": { "session": "mobile-token-storage-01", "turn": 2 },
       "stale": { "session": "mobile-token-storage-01", "turn": 1 }
     },
@@ -149,6 +169,7 @@
       "id": "changed-03",
       "category": "changed-decision",
       "query": "환율 캐시 정책은 최종적으로 어떻게 정했지?",
+      "other_queries": ["exchange rate cache TTL decision", "stale FX rate fallback", "환율 캐시 만료 시간", "환율 API 실패 대응", "currency rate caching policy"],
       "target": { "session": "settlement-fx-cache-01", "turn": 2 },
       "stale": { "session": "settlement-fx-cache-01", "turn": 1 }
     },
@@ -156,6 +177,7 @@
       "id": "changed-04",
       "category": "changed-decision",
       "query": "What did we end up doing to fix the out-of-memory crash in the CSV export?",
+      "other_queries": ["CSV export OOM", "JavaScript heap out of memory", "CSV 내보내기 메모리 부족", "streaming export chunk", "MemoryError 대용량 다운로드"],
       "target": { "session": "inventory-csv-export-01", "turn": 1 }
     },
 
@@ -163,6 +185,7 @@
       "id": "temporal-01",
       "category": "temporal",
       "query": "webhook signature verification timestamp replay window",
+      "other_queries": ["HMAC signature timestamp tolerance", "replay attack prevention", "웹훅 서명 검증", "웹훅 재전송 공격 방지", "timestamp 허용 오차"],
       "params": { "before": "2026-03-01" },
       "target": { "session": "shipping-webhook-hmac-01", "turn": 1 }
     },
@@ -170,6 +193,7 @@
       "id": "temporal-02",
       "category": "temporal",
       "query": "webhook signature verification timestamp replay window",
+      "other_queries": ["HMAC signature timestamp tolerance", "replay attack prevention", "웹훅 서명 검증", "웹훅 재전송 공격 방지", "timestamp 허용 오차"],
       "params": { "after": "2026-03-15" },
       "target": { "session": "checkout-webhook-verify-01", "turn": 1 }
     }

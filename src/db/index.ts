@@ -3,6 +3,7 @@ import * as sqliteVec from "sqlite-vec";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { SCHEMA_SQL, FTS_TABLE_SQL, vecTableSql } from "./schema.js";
+import { createCjkIndex } from "./cjk.js";
 import { getEmbeddingPreset, resolveRequestedEmbeddingModel } from "../config.js";
 
 let db: Database.Database | null = null;
@@ -27,6 +28,12 @@ export function getDb(dbPath: string): Database.Database {
   // Only creates vec_chunks for a new DB; an existing table keeps its dimension.
   db.exec(vecTableSql("vec_chunks", getEmbeddingPreset(resolveRequestedEmbeddingModel()).dimensions));
   db.exec(FTS_TABLE_SQL);
+  try {
+    createCjkIndex(db);
+  } catch (err) {
+    // Another process has been writing for long. Search does without it until the next start.
+    console.error(`[lore] The word index for text without spaces could not be added yet: ${err instanceof Error ? err.message : err}`);
+  }
 
   return db;
 }

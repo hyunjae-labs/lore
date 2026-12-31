@@ -127,7 +127,7 @@ export const CONFIG = {
   /** Upper bound for chunk size; presets may use a smaller chunkTokens. */
   maxChunkTokens: 1000,
   shortTurnThreshold: 50,
-  searchDefaultLimit: 10,
+  searchDefaultLimit: 20,
   searchMaxLimit: 50,
   autoIndexThreshold: 20,
 } as const;

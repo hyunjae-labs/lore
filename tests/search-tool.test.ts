@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import { SCHEMA_SQL, VEC_TABLE_SQL, FTS_TABLE_SQL } from "../src/db/schema.js";
+import { createCjkIndex } from "../src/db/cjk.js";
 import {
   upsertProject,
   upsertSession,
@@ -31,6 +32,7 @@ function makeDb(): Database.Database {
   db.exec(SCHEMA_SQL);
   db.exec(VEC_TABLE_SQL);
   db.exec(FTS_TABLE_SQL);
+  createCjkIndex(db);
   return db;
 }
 
@@ -92,8 +94,7 @@ function seedIndexedSession(
 // Mock the embedder so tests run fast (no real model download)
 vi.mock("../src/embedder/index.js", () => ({
   getEmbedder: vi.fn().mockResolvedValue({
-    embed: vi.fn().mockResolvedValue(new Float32Array(384).fill(0.9)),
-    embedBatch: vi.fn().mockResolvedValue([new Float32Array(384).fill(0.9)]),
+    embedBatch: vi.fn(async (texts: string[]) => texts.map(() => new Float32Array(384).fill(0.9))),
   }),
 }));
 
@@ -154,10 +155,8 @@ describe("handleSearch", () => {
       expect(typeof r.chunk_id).toBe("number");
       expect(typeof r.score).toBe("number");
       expect(typeof r.content).toBe("string");
-      expect(typeof r.role).toBe("string");
       expect(typeof r.session_id).toBe("string");
       expect(typeof r.project).toBe("string");
-      expect(typeof r.project_name).toBe("string");
       // branch can be string or null
       expect(typeof r.turn_range).toBe("string");
       expect(typeof r.has_more_before).toBe("boolean");
@@ -209,7 +208,7 @@ describe("handleSearch", () => {
 
     // All returned results should belong to project "alpha"
     for (const r of parsed.results) {
-      expect(r.project_name.toLowerCase()).toContain("alpha");
+      expect(r.project).toContain("alpha");
     }
   });
 
@@ -282,7 +281,7 @@ describe("handleSearch", () => {
       await handleSearch(db, { query: "legacy" });
       const embedder = await vi.mocked(getEmbedder).mock.results[0].value;
       expect(vi.mocked(getEmbedder).mock.calls[0][0]?.name).toBe("e5-small");
-      expect(vi.mocked(embedder.embed)).toHaveBeenLastCalledWith("query: legacy");
+      expect(vi.mocked(embedder.embedBatch)).toHaveBeenLastCalledWith(["query: legacy"]);
     } finally {
       process.env.LORE_EMBED_MODEL = "e5-small";
       errSpy.mockRestore();
@@ -297,7 +296,7 @@ describe("handleSearch", () => {
       await handleSearch(db, { query: "카톡 설정" });
       const embedder = await vi.mocked(getEmbedder).mock.results[0].value;
       expect(vi.mocked(getEmbedder).mock.calls[0][0]?.name).toBe("granite-97m-r2");
-      expect(vi.mocked(embedder.embed)).toHaveBeenLastCalledWith("카톡 설정");
+      expect(vi.mocked(embedder.embedBatch)).toHaveBeenLastCalledWith(["카톡 설정"]);
     } finally {
       errSpy.mockRestore();
     }
@@ -350,7 +349,7 @@ describe("handleSearch", () => {
 
   // ── 10. FTS-only fallback when embedding throws ─────────────────────────
 
-  it("falls back to FTS5 search when embed() throws", async () => {
+  it("falls back to FTS5 search when embedding throws", async () => {
     seedIndexedSession(db, {
       projectDirName: "-Users-test-fallback-throw",
       projectName: "fallback-throw",
@@ -360,8 +359,7 @@ describe("handleSearch", () => {
       embedding: new Float32Array(384).fill(0.9),
     });
     vi.mocked(getEmbedder).mockResolvedValueOnce({
-      embed: vi.fn().mockRejectedValue(new Error("onnx runtime failure")),
-      embedBatch: vi.fn(),
+      embedBatch: vi.fn().mockRejectedValue(new Error("onnx runtime failure")),
     } as any);
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -373,6 +371,65 @@ describe("handleSearch", () => {
       expect(parsed.results[0].content).toContain("retry queue backoff");
     } finally {
       errSpy.mockRestore();
+    }
+  });
+});
+
+describe("several wordings and excerpts", () => {
+  const passage = (id: number, chunkContent: string) => ({
+    projectDirName: "-p", projectName: "/p", projectPath: "/p", sessionUuid: `s${id}`, chunkContent,
+    embedding: new Float32Array(384).fill(0.1),
+  });
+
+  it("searches all wordings at once, each once, and returns one list", async () => {
+    const db = makeDb();
+    try {
+      seedIndexedSession(db, passage(1, "the payment webhook arrives twice"));
+      seedIndexedSession(db, passage(2, "duplicate delivery of events"));
+      for (let i = 3; i < 60; i++) seedIndexedSession(db, passage(i, `something else ${i}`)); // by meaning all are alike
+      vi.mocked(getEmbedder).mockClear();
+      const { results } = JSON.parse(
+        (await handleSearch(db, { query: "webhook", other_queries: ["duplicate delivery", " webhook ", ""], limit: 3 })).content[0].text
+      );
+      const sessions = results.map((r: { session_id: string }) => r.session_id);
+      expect(sessions).toEqual(expect.arrayContaining(["s1", "s2"]));
+      expect(sessions).toHaveLength(3);
+      const embedder = await vi.mocked(getEmbedder).mock.results[0].value;
+      expect(vi.mocked(embedder.embedBatch)).toHaveBeenLastCalledWith(["query: webhook", "query: duplicate delivery"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("shows the part that fits, with more room for the two best", async () => {
+    const db = makeDb();
+    try {
+      for (let i = 1; i <= 3; i++) seedIndexedSession(db, passage(i, `${"filler text ".repeat(200)}hugepages here, case ${i} ${"more of it ".repeat(200)}`));
+      const { results } = JSON.parse((await handleSearch(db, { query: "hugepages" })).content[0].text);
+      const lengths = results.map((r: { content: string }) => r.content.length);
+      for (const r of results) expect(r.content).toContain("hugepages here");
+      expect(lengths[0]).toBeGreaterThan(850);
+      expect(lengths[1]).toBeGreaterThan(850);
+      expect(lengths[2]).toBeLessThan(460);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("shows a part that several passages have in common once, and fills the list with others", async () => {
+    const db = makeDb();
+    try {
+      const skill = `hugepages guide ${"the same instructions ".repeat(100)}`;
+      for (let i = 1; i <= 5; i++) seedIndexedSession(db, passage(i, `${skill} request number ${i} about topic${i}`));
+      for (let i = 6; i <= 8; i++) seedIndexedSession(db, passage(i, `another passage ${i}`));
+      const found = async (query: string) =>
+        JSON.parse((await handleSearch(db, { query, limit: 4 })).content[0].text).results.map((r: { session_id: string }) => r.session_id);
+      const common = await found("hugepages guide");
+      expect(common).toHaveLength(4);
+      expect(common.filter((id: string) => Number(id.slice(1)) <= 5)).toHaveLength(1);
+      expect((await found("topic3"))[0]).toBe("s3"); // what differs is found
+    } finally {
+      db.close();
     }
   });
 });

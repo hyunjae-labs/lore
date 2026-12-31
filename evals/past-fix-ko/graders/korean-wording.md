@@ -1,5 +1,5 @@
 ---
 type: tool_used
 tool: mcp__plugin_lore_lore__search
-min: 2
+input_match: '[가-힣]{2}'
 ---

@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { projectFilter } from "../utils/path.js";
+import { cjkIndexReady, cjkRuns, pairs } from "./cjk.js";
 import { REEMBED_TABLE } from "./schema.js";
 
 export interface ProjectRow {
@@ -167,70 +168,60 @@ export function insertChunkWithVector(
   return transaction() as number;
 }
 
-const FTS_MAX_TOKENS = 32;
+const MAX_WORDS = 32;
+/** A longer run of Chinese, Japanese or Thai letters is a phrase or a sentence, not a word. */
+const LONGEST_WORD = 4;
+
+/** One word of a query as an FTS5 expression, and the table to look it up in. */
+export interface QueryWord {
+  table: "chunks_fts" | "chunks_cjk";
+  match: string;
+  /** As it stands in a text, in lower case. */
+  text: string;
+}
 
 /**
- * Tokenise a free-text query the same way `buildFtsQuery` does: split on
- * anything that is not a letter/number/mark/underscore, drop 1-character
- * tokens, dedupe case-insensitively, and cap the count.
+ * The words of a free-text query. Everything that is not a letter, a number, a mark or an
+ * underscore separates them, so none of FTS5's own syntax gets through; single Latin letters
+ * and digits are left out. A word also matches longer ones that start with it. With
+ * `cjk`, words in scripts without spaces are looked up in chunks_cjk (see cjk.ts), where
+ * they are found inside longer runs too. A sentence in such a script has no words to tell
+ * apart, so each pair of its letters counts as one.
  */
-export function ftsQueryTokens(query: string | null | undefined): string[] {
-  if (typeof query !== "string") return [];
-  const seen = new Set<string>();
-  const tokens: string[] = [];
-  for (const raw of query.split(/[^\p{L}\p{N}\p{M}_]+/u)) {
-    const token = raw.trim();
-    if ([...token].length < 2) continue;
-    const key = token.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    tokens.push(token);
-    if (tokens.length >= FTS_MAX_TOKENS) break;
+export function queryWords(query: string, cjk: boolean): QueryWord[] {
+  const words = new Map<string, QueryWord>();
+  const add = (text: string) => {
+    if ([...text].length > 1) words.set(text, { table: "chunks_fts", match: `"${text}"*`, text });
+  };
+  for (const [token] of query.normalize("NFC").toLowerCase().matchAll(/[\p{L}\p{N}\p{M}_]+/gu)) {
+    if (words.size >= MAX_WORDS) break;
+    const runs = cjk ? cjkRuns(token) : [];
+    const rest = runs.reduce((left, run) => left.replace(run, " "), token).split(" ").filter(Boolean);
+    // "API키" is two words; in "3월" or "A안" the short part says nothing without the other
+    const together = runs.length === 0 || (runs.length === 1 && rest.length === 1 && /^(\p{N}+|.)$/u.test(rest[0]));
+    if (together) add(token);
+    else rest.forEach(add);
+    const addRun = (text: string, match: string) => words.set(text, { table: "chunks_cjk", match, text });
+    for (const run of runs) {
+      if (run.length > LONGEST_WORD && !/[\uac00-\ud7a3]/.test(run)) for (const pair of pairs(run)) addRun(pair, `"${pair}"`);
+      else if (run.length > 1) addRun(run, `"${pairs(run).join(" ")}"`);
+      else if (!together) addRun(run, `"${run}"*`);
+    }
   }
-  return tokens;
+  return [...words.values()].slice(0, MAX_WORDS);
 }
 
 /**
- * Turn a free-text query into a safe FTS5 MATCH expression.
- *
- * Passing the raw query makes FTS5 AND every word together (natural sentences
- * almost never match) and throws on syntax characters like `:` `"` `-` `*` `(`.
- * Instead: split on anything that is not a letter/number, drop 1-character
- * tokens, dedupe, quote each token as an FTS5 string with a prefix match
- * (`"token"*`), and OR them together; BM25 ranks chunks that match more words
- * higher. Returns null when nothing usable is left.
- */
-export function buildFtsQuery(query: string | null | undefined): string | null {
-  const tokens = ftsQueryTokens(query);
-  if (tokens.length === 0) return null;
-  return tokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(" OR ");
-}
-
-/**
- * Reciprocal Rank Fusion constant from the original RRF paper (k = 60).
- */
-export const RRF_K = 60;
-
-/**
- * Gentle recency boost applied to the RRF score.
+ * Gentle recency boost applied to the score of the fused ranks.
  *
  * multiplier = 1 + boost * 2^(-ageDays / halfLifeDays)
  *
  * The default (2% max, 30-day half-life) only nudges near-ties toward newer
  * chunks; strong semantic or exact matches keep their rank. Set boost to 0 to
- * disable it. Both values can be overridden per call via vectorSearch params.
+ * disable it. Both values can be overridden per call via searchChunks params.
  */
 export const DEFAULT_RECENCY_BOOST = 0.02;
 export const DEFAULT_RECENCY_HALF_LIFE_DAYS = 30;
-
-/**
- * Minimum share of the query's keyword weight an FTS hit must match to count
- * in hybrid ranking. Each token weighs its BM25 idf, so rare words (an error
- * code, a project name) carry the query and filler ("how did we", "어떻게
- * 했었지") barely matters. Counting tokens equally instead drops the right
- * chunk whenever a conversational question holds more filler than keywords.
- */
-const FTS_MIN_IDF_COVERAGE = 0.3;
 
 function resolveRecencyBoost(override: number | undefined): number {
   if (override !== undefined) return override;
@@ -252,228 +243,272 @@ function resolveRecencyHalfLifeDays(override: number | undefined): number {
   return DEFAULT_RECENCY_HALF_LIFE_DAYS;
 }
 
-export function vectorSearch(
-  db: Database.Database,
-  params: {
-    /** Query embedding. When null/omitted, only FTS5 keyword search runs. */
-    embedding?: Float32Array | null;
-    query: string;
-    limit: number;
-    projectName?: string;
-    sessionId?: string;
-    branch?: string;
-    after?: string;
-    before?: string;
-    /** Override DEFAULT_RECENCY_BOOST (0 disables the recency boost). */
-    recencyBoost?: number;
-    /** Override DEFAULT_RECENCY_HALF_LIFE_DAYS. */
-    recencyHalfLifeDays?: number;
-  }
-): SearchResult[] {
-  const overFetchLimit = params.limit * 5;
+// Reciprocal rank fusion: every ranking gives its hits weight / (RANK_OFFSET + rank).
+// Chosen on questions about a real index of 58,000 chunks and on public English chats;
+// see evals/retrieval/README.md before changing them.
+const RANK_OFFSET = 20;
+const WORD_WEIGHT = 1;
+const MEANING_WEIGHT = 0.5;
+/** How many different passages of each ranking count. */
+const WORD_DEPTH = 60;
+const MEANING_DEPTH = 25;
+/** Hits of the word search whose share of the query's words is looked at. */
+const WORD_CANDIDATES = 400;
 
-  // Filters shared by candidate retrieval (vector + FTS) and hydration, so a
-  // filtered search never loses matches that sit outside a global top-N window.
-  const filterConditions: string[] = [];
-  const filterParams: any[] = [];
+export interface ChunkQuery {
+  text: string;
+  /** Without one, only its words are searched. */
+  embedding?: Float32Array | null;
+}
+
+export interface ChunkSearch {
+  results: SearchResult[];
+  /** The words of the queries that occur in the index, with their weight: a rare word has more. */
+  words: Map<string, number>;
+}
+
+/**
+ * A chunk and its copies: a resumed or forked session repeats its history, at times with more
+ * after it. The longest one stands for all, so that nothing of what was said later is missing.
+ */
+interface Passage {
+  id: number;
+  text: string;
+  score: number;
+}
+
+/**
+ * Search by words (BM25) and by meaning (vectors), for one or several wordings of the same
+ * question. All rankings are fused into one list, in which each passage stands once.
+ */
+export function searchChunks(db: Database.Database, params: ChunkSearchParams): ChunkSearch {
+  const cjk = cjkIndexReady(db);
+  // In one transaction, so that all of it sees the same state while other processes write
+  return db.transaction(() => search(db, params, cjk))();
+}
+
+export interface ChunkSearchParams {
+  queries: ChunkQuery[];
+  limit: number;
+  projectName?: string;
+  sessionId?: string;
+  branch?: string;
+  after?: string;
+  before?: string;
+  /** Override DEFAULT_RECENCY_BOOST (0 disables the recency boost). */
+  recencyBoost?: number;
+  /** Override DEFAULT_RECENCY_HALF_LIFE_DAYS. */
+  recencyHalfLifeDays?: number;
+}
+
+function search(db: Database.Database, params: ChunkSearchParams, cjk: boolean): ChunkSearch {
+  // The filters go into both searches, so neither loses matches outside of a global top list
+  const conditions: string[] = [];
+  const values: string[] = [];
   if (params.projectName) {
     const filter = projectFilter(params.projectName);
-    filterConditions.push(filter.sql);
-    filterParams.push(...filter.params);
+    conditions.push(filter.sql);
+    values.push(...filter.params);
   }
-  if (params.sessionId) {
-    filterConditions.push(`s.session_id = ?`);
-    filterParams.push(params.sessionId);
-  }
-  if (params.branch) {
-    filterConditions.push(`s.branch = ?`);
-    filterParams.push(params.branch);
-  }
-  if (params.after) {
-    filterConditions.push(`c.timestamp >= ?`);
-    filterParams.push(params.after);
-  }
-  if (params.before) {
-    filterConditions.push(`c.timestamp <= ?`);
-    filterParams.push(params.before);
-  }
-  const filterSql = filterConditions.map((cond) => ` AND ${cond}`).join("");
+  const add = (sql: string, value: string | undefined) => {
+    if (!value) return;
+    conditions.push(sql);
+    values.push(value);
+  };
+  add("s.session_id = ?", params.sessionId);
+  add("s.branch = ?", params.branch);
+  add("c.timestamp >= ?", params.after);
+  add("c.timestamp <= ?", params.before);
+  const filter: IdFilter | null = conditions.length === 0 ? null : {
+    sql: `
+      SELECT c.id FROM chunks c
+      JOIN sessions s ON s.id = c.session_id
+      JOIN projects p ON p.id = s.project_id
+      WHERE ${conditions.join(" AND ")}`,
+    values,
+  };
 
-  // Step 1a: Vector search — KNN restricted to rows matching the filters
-  let vecRows: { rowid: number; distance: number }[] = [];
-  if (params.embedding) {
-    const vecStmt = db.prepare(`
-      SELECT rowid, distance
-      FROM vec_chunks
-      WHERE embedding MATCH ?
-        AND rowid IN (
-          SELECT c.id FROM chunks c
-          JOIN sessions s ON s.id = c.session_id
-          JOIN projects p ON p.id = s.project_id
-          WHERE 1 = 1${filterSql}
-        )
-      ORDER BY distance ASC
-      LIMIT ?
-    `);
-    vecRows = vecStmt.all(
-      Buffer.from(params.embedding.buffer),
-      ...filterParams,
-      overFetchLimit
-    ) as { rowid: number; distance: number }[];
-  }
-
-  // Step 1b: FTS5/BM25 keyword search (filters pushed into the join as well)
-  let ftsRows: { rowid: number; rank: number }[] = [];
-  const ftsTokens = ftsQueryTokens(params.query);
-  const ftsQuery = buildFtsQuery(params.query);
-  if (ftsQuery) {
-    try {
-      const ftsStmt = db.prepare(`
-        SELECT chunks_fts.rowid AS rowid, chunks_fts.rank AS rank
-        FROM chunks_fts
-        JOIN chunks c ON c.id = chunks_fts.rowid
-        JOIN sessions s ON s.id = c.session_id
-        JOIN projects p ON p.id = s.project_id
-        WHERE chunks_fts MATCH ?${filterSql}
-        ORDER BY chunks_fts.rank
-        LIMIT ?
-      `);
-      ftsRows = ftsStmt.all(ftsQuery, ...filterParams, overFetchLimit) as {
-        rowid: number;
-        rank: number;
-      }[];
-    } catch {
-      // FTS table missing or query error — fall back to vec-only
+  const passages = new Map<number, Passage | null>();
+  const alike = new Map<string, Passage[]>(); // by the start of the text, to compare only those
+  const contentStmt = db.prepare("SELECT content FROM chunks WHERE id = ?").pluck();
+  /** Null for a chunk that is gone: chunks_cjk may still hold it. */
+  const passageOf = (id: number): Passage | null => {
+    const known = passages.get(id);
+    if (known !== undefined) return known;
+    const text = contentStmt.get(id) as string | undefined;
+    if (text === undefined) {
+      passages.set(id, null);
+      return null;
     }
-  }
-
-  // Drop FTS hits that only match common words. Without this, a single generic
-  // word (e.g. Korean "어떻게", or English "the") gives an unrelated chunk a
-  // full rank-1 RRF contribution. Keyword-only search keeps every hit: BM25
-  // already ranks them and there is no vector ranking to protect.
-  if (params.embedding && ftsRows.length > 0) {
-    const candidateIds = ftsRows.map((r) => r.rowid);
-    const { n: totalChunks } = db.prepare(`SELECT COUNT(*) AS n FROM chunks`).get() as {
-      n: number;
-    };
-    const dfStmt = db.prepare(`SELECT COUNT(*) AS n FROM chunks_fts WHERE chunks_fts MATCH ?`);
-    const tokenStmt = db.prepare(`
-      SELECT rowid FROM chunks_fts
-      WHERE chunks_fts MATCH ? AND rowid IN (${candidateIds.map(() => "?").join(",")})
-    `);
-    const matchedWeight = new Map<number, number>();
-    let totalWeight = 0;
-    for (const token of ftsTokens) {
-      const tokenQuery = `"${token.replace(/"/g, '""')}"*`;
-      const { n: df } = dfStmt.get(tokenQuery) as { n: number };
-      if (df === 0) continue; // a word no chunk contains cannot tell hits apart
-      const idf = Math.log(1 + (totalChunks - df + 0.5) / (df + 0.5));
-      totalWeight += idf;
-      for (const row of tokenStmt.all(tokenQuery, ...candidateIds) as { rowid: number }[]) {
-        matchedWeight.set(row.rowid, (matchedWeight.get(row.rowid) || 0) + idf);
-      }
+    const start = text.slice(0, 20);
+    const others = alike.get(start) ?? [];
+    let passage = others.find((other) => other.text.startsWith(text) || text.startsWith(other.text));
+    if (!passage) {
+      passage = { id, text, score: 0 };
+      alike.set(start, [...others, passage]);
+    } else if (text.length > passage.text.length) {
+      passage.id = id;
+      passage.text = text;
     }
-    ftsRows = ftsRows.filter(
-      (r) => (matchedWeight.get(r.rowid) || 0) >= totalWeight * FTS_MIN_IDF_COVERAGE
-    );
+    passages.set(id, passage);
+    return passage;
+  };
+
+  // The ranks of copies add up instead of taking places from each other
+  const fuse = (ids: number[], depth: number, weight: number): void => {
+    const seen = new Set<Passage>();
+    for (const id of ids) {
+      if (seen.size === depth) break;
+      const passage = passageOf(id);
+      if (!passage || seen.has(passage)) continue;
+      passage.score += weight / (RANK_OFFSET + seen.size);
+      seen.add(passage);
+    }
+  };
+
+  let words = new Map<string, number>();
+  try {
+    const found = rankByWords(db, params.queries.map(({ text }) => queryWords(text, cjk)), filter);
+    for (const ids of found.rankings) fuse(ids, Math.max(WORD_DEPTH, params.limit), WORD_WEIGHT);
+    words = found.weights;
+  } catch (err) {
+    // A damaged word index must not take the search by meaning with it
+    console.error(`[lore] Word search failed: ${err instanceof Error ? err.message : err}`);
+  }
+  const meaningDepth = Math.max(MEANING_DEPTH, params.limit);
+  for (const { embedding } of params.queries) {
+    if (!embedding) continue;
+    let ids = rankByMeaning(db, embedding, meaningDepth * 2, filter);
+    if (new Set(ids.map(passageOf)).size < meaningDepth && ids.length === meaningDepth * 2) {
+      ids = rankByMeaning(db, embedding, meaningDepth * 20, filter); // many copies
+    }
+    fuse(ids, meaningDepth, MEANING_WEIGHT);
   }
 
-  // Step 1c: Reciprocal Rank Fusion — combine both result sets (1-based ranks)
-  const rrfScores = new Map<number, number>();
+  const boost = resolveRecencyBoost(params.recencyBoost);
+  const halfLifeDays = resolveRecencyHalfLifeDays(params.recencyHalfLifeDays);
+  const newest = boost > 0 && halfLifeDays > 0
+    ? Date.parse((db.prepare("SELECT MAX(timestamp) FROM chunks").pluck().get() as string | null) ?? "")
+    : NaN;
+  const timestampStmt = db.prepare("SELECT timestamp FROM chunks WHERE id = ?").pluck();
+  const ranked: { id: number; score: number }[] = [];
+  for (const passage of new Set(passages.values())) {
+    if (!passage?.score) continue;
+    const ageDays = Math.max(0, (newest - Date.parse((timestampStmt.get(passage.id) as string | null) ?? "")) / 86400000);
+    const recent = Number.isFinite(ageDays) ? boost * Math.pow(2, -ageDays / halfLifeDays) : 0;
+    ranked.push({ id: passage.id, score: passage.score * (1 + recent) });
+  }
+  ranked.sort((a, b) => b.score - a.score || b.id - a.id); // of equal ones the newer first
 
-  vecRows.forEach((r, i) => {
-    rrfScores.set(r.rowid, (rrfScores.get(r.rowid) || 0) + 1 / (RRF_K + i + 1));
-  });
-  ftsRows.forEach((r, i) => {
-    rrfScores.set(r.rowid, (rrfScores.get(r.rowid) || 0) + 1 / (RRF_K + i + 1));
-  });
-
-  if (rrfScores.size === 0) return [];
-
-  // Use RRF scores for final ranking
-  const allRowids = [...rrfScores.keys()];
-
-  // Step 2: Hydrate with chunk + session + project data (filters pushed into SQL)
-  const placeholders = allRowids.map(() => "?").join(",");
-  const conditions: string[] = [`c.id IN (${placeholders})`, ...filterConditions];
-  const queryParams: any[] = [...allRowids, ...filterParams];
-
-  const hydrationSql = `
+  const hydrate = db.prepare(`
     SELECT
       c.id, c.session_id, c.chunk_index, c.role, c.content,
       c.timestamp, c.turn_start, c.turn_end, c.token_count,
       p.name AS project_name, p.path AS project_path,
-      s.session_id AS session_uuid, s.branch, s.model, s.intent, s.turn_count
+      s.session_id AS session_uuid, s.branch, s.model, s.intent, s.turn_count,
+      EXISTS (SELECT 1 FROM chunks n WHERE n.session_id = c.session_id AND n.chunk_index = c.chunk_index - 1) AS has_before,
+      EXISTS (SELECT 1 FROM chunks n WHERE n.session_id = c.session_id AND n.chunk_index = c.chunk_index + 1) AS has_after
     FROM chunks c
     JOIN sessions s ON c.session_id = s.id
     JOIN projects p ON s.project_id = p.id
-    WHERE ${conditions.join(" AND ")}
-  `;
-
-  const filtered = db.prepare(hydrationSql).all(...queryParams) as (ChunkRow & {
-    project_name: string;
-    project_path: string;
-    session_uuid: string;
-    branch: string | null;
-    model: string | null;
-    intent: string | null;
-    turn_count: number;
-  })[];
-
-  // Step 3: Recency multiplier on the RRF score (optional, tunable)
-  const recencyBoost = resolveRecencyBoost(params.recencyBoost);
-  const recencyHalfLifeDays = resolveRecencyHalfLifeDays(params.recencyHalfLifeDays);
-  let maxTs = NaN;
-  if (recencyBoost > 0 && recencyHalfLifeDays > 0) {
-    const row = db.prepare(`SELECT MAX(timestamp) AS max_ts FROM chunks`).get() as {
-      max_ts: string | null;
+    WHERE c.id = ?
+  `);
+  const results = ranked.slice(0, params.limit).map(({ id, score }) => {
+    const { has_before, has_after, ...chunk } = hydrate.get(id) as
+      Omit<SearchResult, "score" | "has_more_before" | "has_more_after" | "turn_range"> & { has_before: number; has_after: number };
+    const [start, end] = [chunk.turn_start ?? "?", chunk.turn_end ?? "?"];
+    return {
+      ...chunk,
+      score: Math.round((score / ranked[0].score) * 100) / 100,
+      has_more_before: has_before === 1,
+      has_more_after: has_after === 1,
+      turn_range: start === end ? `turn ${start}` : `turns ${start}-${end}`,
     };
-    maxTs = row.max_ts ? Date.parse(row.max_ts) : NaN;
+  });
+  return { results, words };
+}
+
+/** The ids of the chunks that a filtered search may return. */
+interface IdFilter {
+  sql: string;
+  values: string[];
+}
+
+/**
+ * For every wording the chunks that hold words of it, best first: BM25 times the share of its
+ * words that they hold, each word weighed by its rarity (idf). So a chunk with the one rare
+ * word of a question comes before one with several of its common ones.
+ */
+function rankByWords(
+  db: Database.Database,
+  wordings: QueryWord[][],
+  filter: IdFilter | null,
+): { rankings: number[][]; weights: Map<string, number> } {
+  const scores = wordings.map((words) => bm25(db, words, filter));
+
+  // Every word once, however many of the wordings have it
+  const total = db.prepare("SELECT COUNT(*) FROM chunks").pluck().get() as number;
+  const candidates = JSON.stringify([...new Set(scores.flatMap((byId) => [...byId.keys()]))]);
+  const weights = new Map<string, number>();
+  const holders = new Map<string, Set<number>>();
+  for (const { table, match, text } of new Map(wordings.flat().map((word) => [word.text, word])).values()) {
+    const { df, ids } = db
+      .prepare(`
+        SELECT COUNT(*) AS df, json_group_array(rowid) FILTER (WHERE +rowid IN (SELECT value FROM json_each(?))) AS ids
+        FROM ${table} WHERE ${table} MATCH ?`)
+      .get(candidates, match) as { df: number; ids: string };
+    if (df === 0) continue; // a word that no chunk has cannot tell them apart
+    weights.set(text, Math.log(1 + (Math.max(total - df, 0) + 0.5) / (df + 0.5)));
+    holders.set(text, new Set(JSON.parse(ids) as number[]));
   }
 
-  const scored = filtered.map((row) => {
-    const rrfScore = rrfScores.get(row.id) || 0;
-    let multiplier = 1;
-    if (Number.isFinite(maxTs) && row.timestamp) {
-      const ts = Date.parse(row.timestamp);
-      if (Number.isFinite(ts)) {
-        const ageDays = Math.max(0, (maxTs - ts) / 86400000);
-        multiplier = 1 + recencyBoost * Math.pow(2, -ageDays / recencyHalfLifeDays);
-      }
-    }
-    return { row, boosted: rrfScore * multiplier };
+  const rankings = wordings.map((words, i) => {
+    const known = words.filter(({ text }) => weights.has(text));
+    const held = (id: number) => known.reduce((sum, { text }) => sum + (holders.get(text)!.has(id) ? weights.get(text)! : 0), 0);
+    const ranked = [...scores[i]].map(([id, score]) => ({ id, score: score * held(id) }));
+    return ranked.sort((a, b) => b.score - a.score || b.id - a.id).map(({ id }) => id);
   });
+  return { rankings, weights };
+}
 
-  // Step 4: Check adjacent chunks existence
-  const hasAdjacentStmt = db.prepare(`
-    SELECT 1 FROM chunks WHERE session_id = ? AND chunk_index = ? LIMIT 1
-  `);
+/** The best chunks for the words, each with the sum of its BM25 in both tables. */
+function bm25(db: Database.Database, words: QueryWord[], filter: IdFilter | null): Map<number, number> {
+  const scores = new Map<number, number>();
+  const tables = [...new Set(words.map(({ table }) => table))];
+  const anyOf = (table: string) => words.filter((word) => word.table === table).map(({ match }) => match).join(" OR ");
+  const candidates = new Set<number>();
+  const addBest = (table: string, alsoIn?: string) => {
+    // "+": FTS5 would look up every id of the subqueries one by one
+    const ids = db
+      .prepare(`
+        SELECT rowid FROM ${table} WHERE ${table} MATCH ?
+        ${alsoIn ? `AND +rowid IN (SELECT rowid FROM ${alsoIn} WHERE ${alsoIn} MATCH ?)` : ""}
+        ${filter ? `AND +rowid IN (${filter.sql})` : ""}
+        ORDER BY rank LIMIT ?`)
+      .pluck()
+      .all(anyOf(table), ...(alsoIn ? [anyOf(alsoIn)] : []), ...(filter?.values ?? []), WORD_CANDIDATES) as number[];
+    for (const id of ids) candidates.add(id);
+  };
+  for (const table of tables) addBest(table);
+  // A chunk that holds words of both tables can be far behind in each of them
+  if (tables.length === 2) addBest(tables[0], tables[1]);
+  const all = JSON.stringify([...candidates]);
+  for (const table of tables) {
+    const rows = db
+      .prepare(`SELECT rowid AS id, rank FROM ${table} WHERE ${table} MATCH ? AND +rowid IN (SELECT value FROM json_each(?))`)
+      .all(anyOf(table), all) as { id: number; rank: number }[];
+    for (const { id, rank } of rows) scores.set(id, (scores.get(id) ?? 0) - rank);
+  }
+  return scores;
+}
 
-  // Step 5: Sort by boosted score, normalize to 0-1, slice to limit
-  const maxScore = Math.max(...scored.map((s) => s.boosted), 0.001);
-  scored.sort((a, b) => b.boosted - a.boosted);
-
-  const results: SearchResult[] = scored.slice(0, params.limit).map(({ row, boosted }) => {
-    const score = Math.round((boosted / maxScore) * 100) / 100;
-
-    const hasBefore = hasAdjacentStmt.get(row.session_id, row.chunk_index - 1) !== undefined;
-    const hasAfter = hasAdjacentStmt.get(row.session_id, row.chunk_index + 1) !== undefined;
-
-    const turnStart = row.turn_start ?? "?";
-    const turnEnd = row.turn_end ?? "?";
-    const turn_range =
-      turnStart === turnEnd ? `turn ${turnStart}` : `turns ${turnStart}-${turnEnd}`;
-
-    return {
-      ...row,
-      score,
-      has_more_before: hasBefore,
-      has_more_after: hasAfter,
-      turn_range,
-    };
-  });
-
-  return results;
+function rankByMeaning(db: Database.Database, embedding: Float32Array, count: number, filter: IdFilter | null): number[] {
+  const rows = db
+    .prepare(`
+      SELECT rowid AS id FROM vec_chunks WHERE embedding MATCH ? ${filter ? `AND rowid IN (${filter.sql})` : ""}
+      ORDER BY distance LIMIT ?`)
+    .all(Buffer.from(embedding.buffer, embedding.byteOffset, embedding.byteLength), ...(filter?.values ?? []), count) as { id: number }[];
+  return rows.map((row) => row.id);
 }
 
 export function updateSessionMetadata(
