@@ -1,6 +1,6 @@
 {
   "name": "getlore",
-  "version": "0.5.8",
+  "version": "0.6.0",
   "description": "Semantic search MCP server for Claude Code conversation sessions",
   "type": "module",
   "bin": {

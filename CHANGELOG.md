@@ -7,6 +7,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-31
+
+**A question is searched in several wordings at once, and Claude reads only the parts that fit.**
+
+### What was wrong
+
+- A search returned whole passages, often tens of thousands of characters, most of them beside the point.
+- Resumed and forked sessions repeat their history. The same passage could take most places in the list.
+- In Korean, Chinese, Japanese and Thai a word was found only at the start of a run of letters: `설정` found `설정을`, but not `초기설정을`.
+
+### How it is fixed
+
+- `search` takes other wordings of a question in `other_queries` and merges everything into one list. Copies of a passage take one place.
+- Each result shows the part around the words that were searched for. `get_context` opens the whole passage.
+- A second word index finds such words wherever they stand. It is built once, in the background, from what is already indexed.
+- On 120 new questions about a real history Claude read 17,000 characters for an answer instead of 72,000, for less than half the cost, and 96% of its answers were right (before: 93%).
+
+### Changed
+
+- `search` returns 20 short results by default instead of 10 long ones, without `role`, `project_name`, `model` and `intent`.
+- `get_context` returns one passage on each side by default instead of three. `count: 0` returns only the passage itself.
+
+### How to update
+
+Restart the sessions that are open. Conversations already indexed stay as they are, and nothing has to be indexed again. For a history of 58,000 passages the new index took 10 seconds and 38 MB. A session that still runs an older version can go on using the same index.
+
 ## [0.5.8] - 2026-12-29
 
 **Long pasted text can be found to its end, and a broken settings file no longer brings excluded projects back.**

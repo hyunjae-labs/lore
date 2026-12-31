@@ -3,7 +3,8 @@
 A small, reproducible benchmark for lore's hybrid retrieval (vector + FTS5/BM25
 with Reciprocal Rank Fusion). It indexes a **synthetic** fixture corpus with the
 real `index` pipeline and runs a labeled query set through the real `search`
-tool, reporting R@1, R@5 and MRR.
+tool, reporting R@1, R@5 and MRR. Every query is searched twice: alone, and with
+the other wordings that the `lore-search` skill has Claude add.
 
 The numbers in the main README (granite vs. e5-small on an 18.6k-chunk history)
 were measured on a private corpus and cannot be reproduced by anyone else. This
@@ -48,7 +49,7 @@ node --disable-warning=ExperimentalWarning --experimental-strip-types \
 | Path | What it is |
 |------|------------|
 | `fixtures/corpus.json` | Synthetic multi-project corpus: 6 projects, 19 sessions, 41 user/assistant turns (English + Korean, error codes, abbreviations, superseded decisions, near-duplicate topics across projects, unrelated chores). |
-| `queries.json` | 24 labeled queries in 6 categories (exact, semantic paraphrase, Korean, project-filtered, changed-decision, temporal filter). |
+| `queries.json` | 24 labeled queries in 6 categories (exact, semantic paraphrase, Korean, project-filtered, changed-decision, temporal filter). `other_queries` were written by Claude from the question and the skill alone, without the corpus or the target. |
 | `run-eval.ts` | Benchmark runner: materialises the corpus as Claude Code JSONL, indexes it, runs every query, prints the metrics. |
 
 ## How the run works
@@ -61,8 +62,9 @@ node --disable-warning=ExperimentalWarning --experimental-strip-types \
    + `vec_chunks`, into an in-memory DB. The runner checks that every session
    produced exactly one chunk per turn, so a turn label always maps to one chunk.
 3. For each query in `queries.json`, `handleSearch()` is called with
-   `limit: 10` plus any `params` (`project`, `after`, `before`). The rank of the
-   first result whose chunk covers the target turn gives:
+   `limit: 10` plus any `params` (`project`, `after`, `before`), once without and
+   once with its `other_queries`. The rank of the first result whose chunk covers
+   the target turn gives:
    - **R@1 / R@5** — share of queries whose target chunk is at rank 1 / within
      the top 5;
    - **MRR** — mean of `1 / rank` (0 when the target is not in the top 10).
@@ -80,6 +82,75 @@ node --disable-warning=ExperimentalWarning --experimental-strip-types \
 | `project-filter` | The same topic exists in several projects; `project` must select the right repository. |
 | `changed-decision` | Asks for the decision in force now. An earlier turn of the same session holds the superseded decision (`stale`), which is not the target. |
 | `temporal` | The same query exists in two sessions on different dates; `after` / `before` must pick the right one. |
+
+## Several wordings, one list (0.6.0)
+
+0.6.0 searches all wordings of a question in one call and merges their ranks,
+finds a word inside a run of Korean, Chinese, Japanese or Thai letters, ranks
+keyword hits by BM25 times the share of the question's words they hold (instead
+of dropping those under 30%), takes copies of a passage together, and returns
+the part of a passage that fits instead of all of it. A part that several
+passages have in common, such as the text of a skill, is shown once.
+
+### On this fixture
+
+Measured 2026-12-31, R@1 / R@5 / MRR over the 24 queries:
+
+| | 0.5.8, one wording | 0.6.0, one wording | 0.6.0, all wordings |
+|---|---|---|---|
+| `granite-97m-r2` | 75.0% / 91.7% / 0.818 | 66.7% / 83.3% / 0.758 | 75.0% / 100% / 0.861 |
+| `e5-small` | 70.8% / 83.3% / 0.769 | 62.5% / 83.3% / 0.726 | 79.2% / 100% / 0.872 |
+
+With all wordings every target is in the top 5, also the paraphrases and the
+cross-lingual ones. With a single wording 0.6.0 does a little worse here than
+0.5.8: with granite five targets are one to four places lower, one falls out of
+the top 10 and one comes in. These are queries that share few words with their
+target, and the ranking now trusts words twice as much as meaning. Equal
+weights bring most of that back (75.0% / 87.5% / 0.809), but do worse with all
+wordings (70.8% / 100% / 0.840), and did worse on the practice questions about
+the two larger histories below. In 0.5.8 Claude sent its wordings as separate
+searches and read a list for each.
+
+### On larger histories
+
+Neither can be repeated from this repository: one history is private, the other
+is too large to keep here. The questions were not used to choose any setting.
+
+**A real history** (58,423 chunks, mostly Korean, one developer): 120 questions,
+8 of them about things that never happened. Claude Code answered each one twice
+with every version and its own skill; another model graded the answers without
+knowing the version.
+
+| | 0.5.8 | 0.6.0 |
+|---|---|---|
+| Right, of the 112 with an answer | 93.3% | 96.0% |
+| Said so when there was nothing, of 8 | 8 | 8 |
+| Characters read for an answer (median) | 72,000 | 17,000 |
+| Tokens added to the conversation (median) | 46,000 | 15,000 |
+| Searches for an answer | 3.0 | 1.3 |
+| Cost of an answer at API prices | $0.23 | $0.10 |
+
+The difference in right answers is +2.7 points (95% interval +0.4 to +5.4): 7
+questions went better, 1 worse. With a larger model, on 40 of the questions, 39
+answers were right with both versions, for 78,000 and 17,000 characters.
+
+**Public English chats** ([LongMemEval-S](https://github.com/xiaowu0162/LongMemEval),
+the histories of 60 questions in one index, 14,746 chunks): is the passage with
+the answer among the results?
+
+| | 0.5.8 | 0.6.0 |
+|---|---|---|
+| The question alone, top 5 / top 10 | 62% / 72% | 67% / 77% |
+| One wording by Claude, top 5 / top 10 | 54% / 67% | 55% / 71% |
+| As the skill has it searched | 87% (three lists of 10, 86,000 characters) | 92% (one list of 20, 18,000 characters) |
+
+### The numbers in the ranking
+
+`RANK_OFFSET`, `MEANING_WEIGHT` and the rest in `src/db/queries.ts` were chosen
+among about 40 variants on 56 questions about the real history and 30 of the
+English ones, which are not among those in the tables above. Differences of one
+or two questions between neighbouring settings are chance. Before you change
+one, check it on a real index as well as on this fixture.
 
 ## Measured baseline (before hardening)
 
@@ -225,7 +296,7 @@ Before and After runs.
 - **Gentle recency boost** (optional/tunable): the RRF score is multiplied by
   `1 + boost * 2^(-ageDays / halfLifeDays)` with default `boost = 0.02`,
   `halfLifeDays = 30` (`LORE_RECENCY_BOOST`, `LORE_RECENCY_HALF_LIFE_DAYS`, or
-  `recencyBoost` / `recencyHalfLifeDays` params on `vectorSearch`; `0` disables).
+  `recencyBoost` / `recencyHalfLifeDays` params on `searchChunks`; `0` disables).
   On the fixture, disabling it gives granite overall 75.0% / 95.8% / 0.842 and
   changed-decision 25.0% / 100% / 0.625; the default 0.02 flips `changed-03`
   (#2→#1, stale #1→#2) for 79.2% / 95.8% / 0.862 overall, with no change on

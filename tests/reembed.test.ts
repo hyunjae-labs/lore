@@ -7,7 +7,7 @@ import * as sqliteVec from "sqlite-vec";
 import { SCHEMA_SQL, VEC_TABLE_SQL, FTS_TABLE_SQL } from "../src/db/schema.js";
 import { EMBEDDING_PRESETS, type EmbeddingPreset } from "../src/config.js";
 import { getMeta, setMeta, META_EMBEDDING_MODEL } from "../src/db/meta.js";
-import { deleteSessionChunks, upsertProject, upsertSession, insertChunkWithVector, vectorSearch, updateSessionMetadata } from "../src/db/queries.js";
+import { deleteSessionChunks, upsertProject, upsertSession, insertChunkWithVector, searchChunks, updateSessionMetadata } from "../src/db/queries.js";
 import { reembed, REEMBED_TABLE, META_REEMBED_TARGET } from "../src/tools/reembed.js";
 import type { Embedder } from "../src/embedder/index.js";
 
@@ -111,7 +111,7 @@ describe("reembed", () => {
     const ids = (db.prepare("SELECT id FROM chunks ORDER BY id").all() as { id: number }[]).map((r) => r.id);
     expect(readVec(db, "vec_chunks", ids[3])[3]).toBe(1);
     expect((db.prepare("SELECT COUNT(*) c FROM vec_chunks").get() as { c: number }).c).toBe(N_CHUNKS);
-    const hits = vectorSearch(db, { embedding: fakeVector("4", 384), query: "chunk number", limit: 1 });
+    const hits = searchChunks(db, { queries: [{ text: "", embedding: fakeVector("4", 384) }], limit: 1 }).results;
     expect(hits[0].id).toBe(ids[4]);
 
     // Sessions and chunks untouched

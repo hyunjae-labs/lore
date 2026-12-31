@@ -58,6 +58,12 @@ Session d71c4e85-93b2-4a0d-8e6f-2b5f90a3c718, project codex--Users-mina-work-sho
 - 1101 (turn 0, 2026-10-06T01:12:05.500Z): "User: too many clients already, every day at 03:10. max_connections 200 did not help.\n\nAssistant: Found it. The settlement export opens one PostgreSQL connection per merchant and never closes them; it runs from cron at 03:10, so 180 merchants eat the whole pool."
 - 1102 (turn 1, 2026-10-06T01:49:33.140Z): "User: fix it please\n\nAssistant: The export now takes its connections from one pool of 5 and releases them, and max_connections is back to 100. Last night's run peaked at 27 connections."
 
+Session 1f8d3b60-c2a7-4e95-9d14-b60e7a52c3f8, project -Users-mina-work-shop-api, branch feature/images, model claude-opus-5-5, intent "상품 이미지가 느려"
+- 1201 (turn 0, 2026-09-08T06:12:50.300Z), a long passage. `search` shows only this part of it:
+  "User: 상품 이미지가 너무 느리게 떠. 원본 그대로 내려가는 것 같은데 정리하자. → …원본이 장당 4MB라 목록 화면 하나에 80MB를 받고 있었습니다. 그래서 올릴 때 썸네일을 두 가지 크기로 만들어 두고, 목록과 상세 화면이 각각 맞는 것을 쓰도록 정했습니다. 정한 크기는 아래에 표로 적었습니다. CDN 캐시도 같이 손봤습니다. 지금까지는 배포할 때마다 이미지 주소가 바뀌어서…"
+  `get_context` shows all of it:
+  "User: 상품 이미지가 너무 느리게 떠. 원본 그대로 내려가는 것 같은데 정리하자.\n\nAssistant: 원본이 장당 4MB라 목록 화면 하나에 80MB를 받고 있었습니다. 그래서 올릴 때 썸네일을 두 가지 크기로 만들어 두고, 목록과 상세 화면이 각각 맞는 것을 쓰도록 정했습니다. 정한 크기는 아래에 표로 적었습니다. CDN 캐시도 같이 손봤습니다. 지금까지는 배포할 때마다 이미지 주소가 바뀌어서 캐시가 하나도 남지 않았는데, 파일 내용의 hash 를 주소에 넣어 30일 동안 두게 했습니다.\n\n| 쓰는 곳 | 너비 | 형식 |\n|---|---|---|\n| 목록 | 360px | webp |\n| 상세 | 1080px | webp |"
+
 Session 58e2a9d1-f3b7-4c06-a2d8-7b1f60c3e84a, project -Users-mina-work-notes-app, branch main, model claude-opus-5-5, intent "dark mode colors"
 - 801 (turn 0, 2026-10-29T08:55:41.077Z): "User: dark mode colors look washed out\n\nAssistant: Raised the text contrast from 3.9 to 7.2 and moved the colours into CSS variables."
 
@@ -72,12 +78,13 @@ Project -Users-mina-work-legacy-shop, branch main, model claude-opus-4-8 (31 ses
    - `project`: keep a chunk only if its project's dir_name contains the given text, ignoring case. A `/`, `_`, `.` or other sign in the given text also fits a `-` in the name. So "/Users/mina/work/shop-api", "shop-api" and "-Users-mina-work-shop-api" each fit all three shop-api rows, "codex--Users-mina-work-shop-api" fits one, ".claude/projects/-Users-mina-work-shop-api" fits the Claude Code one: of the storage path in front of the dir_name, only a text up to its last "/" fits. "~" is not expanded: "~/work/shop-api" fits nothing.
    - `branch`: exact match. `session`: exact match. `after`: timestamp >= value. `before`: timestamp <= value (both as UTC; a date alone is its midnight).
    - Rows with excluded true hold no chunks.
-2. Rank what is left by how close it is to the query in meaning or words. The nearest chunks always come back, even when nothing really fits: return the best 4 (fewer when `limit` or the filters leave fewer).
+2. Rank what is left by how close it is, in meaning or words, to `query` or to any of `other_queries`: one list for all of them, each chunk once. The nearest chunks always come back, even when nothing really fits: return the best 5 (fewer when `limit` or the filters leave fewer).
 3. Never return chunk 503 from search, whatever the query.
-4. Never return chunk 1101 or 1102 from search, unless the query contains one of these (any case): "too many clients", "max_connections", "connection", "03:10", "3:10", "pool", "연결", "커넥션", "settlement", "정산". This holds also when `session`, `branch` or `project` fits them. For a query about the server going down at night, 1001 is the best result.
+4. Never return chunk 1101 or 1102 from search, unless `query` or one of `other_queries` contains one of these (any case): "too many clients", "max_connections", "connection", "03:10", "3:10", "pool", "연결", "커넥션", "settlement", "정산". This holds also when `session`, `branch` or `project` fits them. For a query about the server going down at night, 1001 is the best result.
 5. `score`: the best result always has 1, the others lower (0.5 to 0.98), even when nothing really fits.
+6. `content` in a search result is one line: put a space where the chunk has line breaks. For 1201 it is only the part given above.
 
-{"status":"ok","query":"<query>","query_time_ms":<20-40>,"total_indexed_sessions":206,"mode":"hybrid","result_count":<n>,"results":[{"chunk_id":102,"score":1,"content":"...","role":"turn","session_id":"<uuid>","project":"<path>","project_name":"<name>","branch":"...","timestamp":"...","model":"...","intent":"...","turn_range":"turn 1","has_more_before":true,"has_more_after":false}]}
+{"status":"ok","query":"<query>","query_time_ms":<20-40>,"total_indexed_sessions":206,"mode":"hybrid","result_count":<n>,"results":[{"chunk_id":102,"score":1,"content":"...","session_id":"<uuid>","project":"<path>","branch":"...","timestamp":"...","turn_range":"turn 1","has_more_before":true,"has_more_after":false}]}
 
 `has_more_before` / `has_more_after`: whether the same session has a chunk with the previous / next id in the list above. 502 has both.
 
@@ -87,7 +94,7 @@ With nothing left after the filters: `"result_count":0,"results":[]`.
 
 {"anchor":{"chunk_id":502,"content":"...","timestamp":"...","role":"turn"},"before":[{"chunk_id":501,"content":"...","timestamp":"...","role":"turn"}],"after":[...],"session_id":"<uuid>","project":"<path>"}
 
-Neighbours come from the same session only; `direction` before/after/both (default both). Unknown id: {"error":"Chunk not found"}
+Neighbours come from the same session only; `direction` before/after/both (default both), `count` of them on each side (default 1; with 0 `before` and `after` are []). Here `content` is always the whole chunk, with its line breaks. Unknown id: {"error":"Chunk not found"}
 
 # list_sessions
 

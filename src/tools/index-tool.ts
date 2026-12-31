@@ -11,6 +11,7 @@ import {
   deleteSessionChunks,
 } from "../db/queries.js";
 import type { SessionRow } from "../db/queries.js";
+import { fillCjkIndex } from "../db/cjk.js";
 import { parseLine, parseCodexLine } from "../indexer/parser.js";
 import type { ParsedRecord } from "../indexer/parser.js";
 import { groupIntoLogicalTurns, chunkTurns } from "../indexer/chunker.js";
@@ -548,6 +549,7 @@ async function runIndexInBackground(
     // goes through `getlore reembed`.
     const preset = getDbEmbeddingPreset(db);
     const embedder = await getEmbedder(preset);
+    await fillCjkIndex(db); // all of it, on the first run after an update
 
     for (const { project, sessions } of projectSessions) {
       progress.currentProject = project.name;
@@ -568,6 +570,7 @@ async function runIndexInBackground(
 
         try {
           await indexSession(db, embedder, projectId, sessionInfo, params.mode === "rebuild");
+          await fillCjkIndex(db);
         } catch (err) {
           // One conversation that fails must not keep the others out of the index
           progress.sessionsSkipped++;

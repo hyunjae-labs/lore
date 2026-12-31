@@ -18,7 +18,7 @@ export async function handleGetContext(
   }
 
   const direction = params.direction || "both";
-  const count = Math.min(params.count || 3, 10);
+  const count = Math.min(params.count ?? 1, 10);
 
   // Look up the anchor chunk
   const anchor = db

@@ -13,7 +13,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
-import { SCHEMA_SQL, VEC_TABLE_SQL } from "../src/db/schema.js";
+import { FTS_TABLE_SQL, SCHEMA_SQL, VEC_TABLE_SQL } from "../src/db/schema.js";
+import { createCjkIndex } from "../src/db/cjk.js";
 import { handleIndex, waitForIndexComplete, acquireLock, releaseLock } from "../src/tools/index-tool.js";
 import { agyReplyPayload, agyUserPayload, writeAgyConversation, writeAgySummaries } from "./helpers/agy-fixture.js";
 
@@ -25,6 +26,8 @@ function makeDb(): Database.Database {
   db.pragma("journal_mode = WAL");
   db.exec(SCHEMA_SQL);
   db.exec(VEC_TABLE_SQL);
+  db.exec(FTS_TABLE_SQL);
+  createCjkIndex(db);
   return db;
 }
 
@@ -525,6 +528,7 @@ describe("handleIndex", () => {
 
     const chunks = db.prepare("SELECT * FROM chunks").all() as any[];
     expect(chunks.length).toBeGreaterThan(0);
+    expect(db.prepare("SELECT COUNT(*) FROM chunks_cjk_docsize").pluck().get()).toBe(chunks.length);
 
     delete process.env.CODEX_SESSIONS_DIR;
     delete process.env.CLAUDE_PROJECTS_DIR;

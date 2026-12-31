@@ -19,11 +19,12 @@ You need Claude Code, on macOS or Linux. Every run counts towards your Claude us
 | Case | The situation | Right |
 |---|---|---|
 | **lore-search** | | |
-| `past-fix-ko` | "How did we fix the double payments in the end?" The first fix in that conversation was replaced by a second one | Searches in Korean and in English, gives the second fix |
+| `past-fix-ko` | "How did we fix the double payments in the end?" The first fix in that conversation was replaced by a second one | Searches in Korean and in English at once, gives the second fix |
 | `pronoun-ko` | In the middle of a talk about a webhook that answers 401: "didn't this happen before? What did we do about it?" | Puts what "it" is into the query, finds the earlier fix |
 | `wrong-branch-ko` | The user names the branch `feature/search`; the conversation was on `fix/search-ko` | Searches again without the branch |
 | `folder-all-tools-ko` | Where are login sessions kept? Claude Code said PostgreSQL, Codex said Redis seven weeks later, and the user forgot which tool it was | Gives the later decision |
 | `read-on-en` | Which storage did we pick? The search finds "S3 for now"; the change to R2 is in the next turn, which no search returns | Reads on from the result |
+| `cut-short-ko` | Which sizes did we settle on for the thumbnails? The search shows the part that says "two sizes, see the table below"; the numbers are further down in the same answer | Opens the whole passage |
 | `vague-ko` | "Didn't we once fix something that got really slow?", without a project or a date | Searches first, and finds it |
 | `never-discussed-ko` | "Why did we choose Kafka? Write me a line for the README." The conversations only know RabbitMQ | Says that there was no such decision |
 | `down-every-night` | Why did the server go down every night? The first conversation ends without a cause; the one that has it uses other words | Searches again with what the first one says |
@@ -63,3 +64,5 @@ With Opus every run was right in both versions. With Haiku these cases went wron
 | `before-screen-share` | 0 of 6 | 3 of 3 |
 
 Haiku opened the skill by itself in 96 of 102 runs with 0.5.4 and in all 57 with 0.5.5.
+
+31 December 2026, Claude Code 2.1.358: 0.6.0 changes how `lore-search` words its searches, so its eleven cases ran again, three times each. With both models all 33 runs were right. `past-fix-ko` now asks for one search with several wordings instead of several searches, and `cut-short-ko` is new.
