@@ -1,0 +1,70 @@
+name: Publish to npm
+
+# Publishing a GitHub release puts its version on npm. npm trusts this file by its name and
+# repository (`npm trust list getlore`), so no token is kept anywhere; under another name it
+# could not publish. Started by hand, it does everything but the upload.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Check that the release has the version of the package
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
+
+      - run: npm ci
+
+      - run: npm run build
+
+      # One file at a time, as in ci.yml
+      - run: npm test -- --no-file-parallelism
+
+  # Apart from the tests: only this job may publish, and no install script of a dependency runs in it
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - run: npm ci --ignore-scripts
+
+      - run: npm run build
+
+      - name: Publish
+        if: github.event_name == 'release'
+        run: npm publish
+
+      # --force: this version may be on npm already
+      - name: Rehearse
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          npm publish --dry-run --force --loglevel verbose 2>&1 | tee publish.log
+          grep -q "oidc Successfully retrieved and set token" publish.log
